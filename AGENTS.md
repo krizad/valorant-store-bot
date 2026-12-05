@@ -241,7 +241,7 @@ When making modifications or adding features to this repository, AI agents and d
 6. **Deployment & Container Consistency:**
    - If introducing new top-level directories (similar to `services/`), update `Dockerfile` to include the appropriate `COPY` instruction before `RUN npm i`.
    - Ensure keepalive handlers remain intact so hosting environments do not sleep.
-   - Production is deployed by Dokploy from `deploy/dokploy/compose.yml`, which pulls the prebuilt image (CI only publishes it). Keep that file in step with the image: secrets are mounted read-only at `/run/secrets/bot.env` and loaded with `node --env-file`, persistent state is the bind at `/usr/app/data`.
+   - Production is deployed by Dokploy from `deploy/dokploy/compose.yml`, which builds from the master checkout on the server and auto-deploys on every push; CI still publishes a GHCR image as a backup artifact. Keep that file in step with the image: secrets are mounted read-only at `/run/secrets/bot.env` and loaded with `node --env-file`, persistent state is the bind at `/usr/app/data`.
    - Never put secrets in the compose file or in Dokploy's Environment tab; they belong in the Compose files directory (`files/bot.env`).
 
 ---

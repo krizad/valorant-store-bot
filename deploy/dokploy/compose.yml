@@ -1,13 +1,13 @@
 services:
   bot:
-    # Prebuilt multi-arch image published to GHCR by .github/workflows/docker.yml on every
-    # push to master (tags: latest, sha-<short commit>). Pin or roll back by setting
-    # BOT_IMAGE in Dokploy (Compose > Environment), e.g.
-    # ghcr.io/krizad/valorant-store-bot:sha-5fc10a7
-    image: ${BOT_IMAGE:-ghcr.io/krizad/valorant-store-bot:latest}
-    # Re-check the registry on every deploy so "Redeploy" picks up the image CI just
-    # published instead of reusing the stale local "latest" tag.
-    pull_policy: always
+    # Built on the server by Dokploy from the master checkout: every push to
+    # master auto-deploys through the Dokploy GitHub App webhook. The tag gives
+    # the built image a stable local name; the previous build stays on the host
+    # for manual rollback (docker tag <old-id> valorant-store-bot:rollback).
+    image: valorant-store-bot:local
+    build:
+      context: ../..
+      dockerfile: Dockerfile
     restart: unless-stopped
     init: true
     stop_grace_period: 30s

@@ -189,9 +189,9 @@ docker compose -f docker-compose.dev.yml up -d
 
 ### Dokploy (production deployment)
 
-The [Docker workflow](.github/workflows/docker.yml) publishes a multi-architecture image to GHCR on every push to `master`, tagged `latest` and `sha-<short commit>`. It does not deploy.
+The [Docker workflow](.github/workflows/docker.yml) also publishes a multi-architecture image to GHCR on every push to `master`, tagged `latest` and `sha-<short commit>`. It is a backup artifact only — production does not pull it.
 
-Production runs from [deploy/dokploy/compose.yml](deploy/dokploy/compose.yml) as a Dokploy **Compose** (GitHub provider, branch `master`, compose path `./deploy/dokploy/compose.yml`). The compose file pulls the prebuilt image, so nothing is built on the server. On the host, under `/etc/dokploy/compose/<appName>/`:
+Production runs from [deploy/dokploy/compose.yml](deploy/dokploy/compose.yml) as a Dokploy **Compose** (GitHub provider, branch `master`, compose path `./deploy/dokploy/compose.yml`). The compose **builds the image on the server** from the master checkout, and `autoDeploy` is enabled: every push to `master` is deployed automatically through the Dokploy GitHub App webhook (clone → `docker compose build` → container swap; a typical build takes 1–6 minutes). On the host, under `/etc/dokploy/compose/<appName>/`:
 
 | Path | Purpose |
 | :--- | :--- |
@@ -203,7 +203,7 @@ Both binds use `create_host_path: false`, so the container refuses to start when
 
 The domain is attached in Dokploy (Compose > Domains, port `3000`, HTTPS with Let's Encrypt). Dokploy injects the Traefik labels on deploy; no host port is published and no reverse proxy is configured by hand.
 
-**Deploying a new release:** wait for the workflow to finish, then open the Compose in Dokploy and click **Redeploy**. The compose pulls the image on every deploy. To pin a release or roll back, set `BOT_IMAGE` in the Compose > Environment tab (for example `ghcr.io/krizad/valorant-store-bot:sha-5fc10a7`) and redeploy; remove the variable to follow `latest` again.
+**Deploying a new release:** push to `master` — Dokploy clones, builds and swaps the container automatically. The **Deploy** button does the same for the current checkout. **Rollback:** the previous build stays on the host — retag it (`docker tag <old-image-id> valorant-store-bot:local` then redeploy) or revert the commit and let auto-deploy rebuild. The GHCR image from CI can serve as a fallback source at any time.
 
 The health check reports ready only after the Discord Gateway is connected: [bot-valorant.krida.cloud/health](https://bot-valorant.krida.cloud/health). A richer machine-readable status (ping, guilds, uptime, memory, exact disconnect duration) lives at [/api/status](https://bot-valorant.krida.cloud/api/status), and the root path serves a short landing page. Test a Discord command after each deployment.
 
