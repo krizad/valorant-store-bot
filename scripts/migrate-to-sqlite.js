@@ -131,7 +131,10 @@ const migrateCacheTx = db.transaction((files) => {
     for (const file of files) {
         const puuid = file.replace(".json", "");
         try {
-            const filePath = path.join(shopCacheDir, file);
+            // files come from readdirSync so they are plain basenames; validate before use
+            if (/[/\\]|\.\./.test(file)) throw new Error("unexpected path separator in cache filename");
+            const filePath = path.resolve(shopCacheDir, file);
+            if (!(filePath === shopCacheDir || filePath.startsWith(shopCacheDir + path.sep))) throw new Error("resolved path escapes the shop cache directory");
             const content = fs.readFileSync(filePath, "utf-8");
             const parsed = JSON.parse(content);
             const expires = parsed.offers?.expires || Math.floor(now / 1000) + 86400;

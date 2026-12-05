@@ -66,7 +66,8 @@ if (!fs.existsSync(dataDir)) {
     }
 } else {
     try {
-        const testFile = path.join(dataDir, '.perm_test_' + Date.now());
+        const testFile = path.resolve(dataDir, '.perm_test_' + Date.now());
+        if (!testFile.startsWith(dataDir + path.sep)) throw new Error('resolved path escapes the data directory');
         fs.writeFileSync(testFile, 'ok');
         fs.unlinkSync(testFile);
         log('[PASS] Runtime data/ directory              : writable');

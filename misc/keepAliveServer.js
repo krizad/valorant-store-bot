@@ -6,6 +6,7 @@ import { renderWebPortalHtml, renderExpiredOrInvalidHtml } from "./webPortalHtml
 import { queueCookiesLogin, queueRedirectUrlLogin, waitForAuthQueueResponse } from "../valorant/authQueue.js";
 import { getUser } from "../valorant/auth.js";
 import { resolvePublicUrl } from "./config.js";
+import { isRiotRedirectUrl } from "./util.js";
 
 /**
  * Creates and starts a lightweight HTTP server for health monitoring,
@@ -158,7 +159,7 @@ export function startKeepAliveServer(port = process.env.PORT || 3000, getBotStat
 
         try {
             let authResult;
-            if (input.includes("access_token=") || input.startsWith("http://") || input.startsWith("https://")) {
+            if (isRiotRedirectUrl(input)) {
                 authResult = await queueRedirectUrlLogin(session.userId, input);
             } else {
                 if (!input.includes("=")) {
