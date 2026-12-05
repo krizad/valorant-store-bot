@@ -1,5 +1,9 @@
 name: Build and push docker image
 
+# This workflow only publishes the image to GHCR. Deploying is a separate manual step in
+# Dokploy (Compose > Redeploy) so it always happens after the image is available.
+# See deploy/dokploy/compose.yml and the "Dokploy" section of the README.
+
 on:
   push:
     branches: [ master ]
@@ -16,8 +20,6 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    outputs:
-      digest: ${{ steps.image.outputs.digest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,7 +47,6 @@ jobs:
             type=sha,format=short
 
       - name: Build and Push Image
-        id: image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -53,38 +54,3 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-
-  deploy:
-    name: Deploy to Hostinger VPS
-    needs: build
-    if: github.ref == 'refs/heads/master' && vars.HOSTINGER_DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    environment: hostinger-production
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Activate published image over SSH
-        env:
-          VPS_HOST: ${{ vars.VPS_HOST }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
-          IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          [[ "$VPS_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]
-          [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-          : "${VPS_SSH_KEY:?Configure the VPS deployment key}"
-          : "${VPS_KNOWN_HOSTS:?Configure the pinned VPS host key}"
-          umask 077
-          ssh_files=$(mktemp -d)
-          trap 'rm -rf -- "$ssh_files"' EXIT
-          printf '%s\n' "$VPS_SSH_KEY" > "$ssh_files/key"
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$ssh_files/known_hosts"
-          printf '%s\n' "$GHCR_TOKEN" | ssh -T -i "$ssh_files/key" \
-            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$ssh_files/known_hosts" -o ConnectTimeout=15 \
-            -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-            "valorant-deploy@$VPS_HOST" "deploy $IMAGE_DIGEST $GITHUB_ACTOR"

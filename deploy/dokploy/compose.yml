@@ -1,0 +1,54 @@
+services:
+  bot:
+    # Prebuilt multi-arch image published to GHCR by .github/workflows/docker.yml on every
+    # push to master (tags: latest, sha-<short commit>). Pin or roll back by setting
+    # BOT_IMAGE in Dokploy (Compose > Environment), e.g.
+    # ghcr.io/krizad/valorant-store-bot:sha-5fc10a7
+    image: ${BOT_IMAGE:-ghcr.io/krizad/valorant-store-bot:latest}
+    # Re-check the registry on every deploy so "Redeploy" picks up the image CI just
+    # published instead of reusing the stale local "latest" tag.
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    environment:
+      PORT: "3000"
+      KEEP_ALIVE_SELF_PING: "false"
+    command: ["sh", "-ec", "umask 077; ln -sf data/config.json config.json; exec node --env-file=/run/secrets/bot.env SkinPeek.js"]
+    volumes:
+      - type: bind
+        # Dokploy recreates its code checkout on every deploy. The project files directory persists.
+        source: ../../../files/bot.env
+        target: /run/secrets/bot.env
+        read_only: true
+        bind:
+          create_host_path: false
+      # Persistent bot state: config.json, SQLite database (WAL), shop cache, logs.
+      # Refuse to start on a missing directory rather than booting with no accounts.
+      - type: bind
+        source: ../../../files/data
+        target: /usr/app/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health', {signal: AbortSignal.timeout(3000)}).then(async res => { if (!res.ok || (await res.json()).bot?.isReady !== true) process.exitCode = 1; }).catch(() => { process.exitCode = 1; });"
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 9
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+# Traefik (dokploy-traefik) routes public traffic to the container port through
+# this shared overlay network instead of a published host port. The domain, HTTPS
+# and the HTTP -> HTTPS redirect are configured in Dokploy (Compose > Domains),
+# which injects the Traefik labels into this file on deploy.
+networks:
+  default:
+    name: dokploy-network
+    external: true

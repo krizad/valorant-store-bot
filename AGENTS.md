@@ -32,7 +32,9 @@ ValorantStoreCheck/
 ├── .env.example              # Sample environment variables (DISCORD_TOKEN, PORT, etc.)
 ├── config.json.example       # Sample bot configuration file
 ├── Dockerfile                # Container build instructions (Node 18 Alpine)
-├── docker-compose.yml        # Docker compose service definition
+├── docker-compose.yml        # Docker compose service definition (local build)
+├── deploy/
+│   └── dokploy/compose.yml   # Production deployment: Dokploy Compose pulling the prebuilt GHCR image
 │
 ├── discord/                  # Discord bot logic
 │   ├── bot.js                # Bot core: client setup, ClientReady startup, interaction routing
@@ -239,6 +241,8 @@ When making modifications or adding features to this repository, AI agents and d
 6. **Deployment & Container Consistency:**
    - If introducing new top-level directories (similar to `services/`), update `Dockerfile` to include the appropriate `COPY` instruction before `RUN npm i`.
    - Ensure keepalive handlers remain intact so hosting environments do not sleep.
+   - Production is deployed by Dokploy from `deploy/dokploy/compose.yml`, which pulls the prebuilt image (CI only publishes it). Keep that file in step with the image: secrets are mounted read-only at `/run/secrets/bot.env` and loaded with `node --env-file`, persistent state is the bind at `/usr/app/data`.
+   - Never put secrets in the compose file or in Dokploy's Environment tab; they belong in the Compose files directory (`files/bot.env`).
 
 ---
 
@@ -266,6 +270,9 @@ npm start
 ```bash
 docker-compose up -d --build
 ```
+
+### Production (Dokploy)
+Pushing to `master` publishes the image to GHCR. Deploy it from the Dokploy dashboard: open the Compose and click **Redeploy** (see the "Dokploy" section of the README).
 
 ### Diagnostic Tool
 

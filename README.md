@@ -187,15 +187,25 @@ docker compose -f docker-compose.dev.yml up -d
 
 ---
 
-### Hostinger VPS
+### Dokploy (production deployment)
 
-The [Docker workflow](.github/workflows/docker.yml) publishes a multi-architecture image to GHCR. It deploys that exact image digest from `master` when the repository variable `HOSTINGER_DEPLOY_ENABLED` is set to `true`.
+The [Docker workflow](.github/workflows/docker.yml) publishes a multi-architecture image to GHCR on every push to `master`, tagged `latest` and `sha-<short commit>`. It does not deploy.
 
-The VPS uses `/etc/valorant-store-bot` for [Compose](deploy/hostinger/compose.yaml), the [deployment script](deploy/hostinger/deploy-image.sh), `.env`, and the persistent `data/` directory. Set `PUBLIC_URL=https://bot-valorant.krida.cloud` in the server's `.env`. Nginx terminates HTTPS and forwards requests to `127.0.0.1:3013`. GitHub's `hostinger-production` environment uses `VPS_HOST` and the secrets `VPS_SSH_KEY` and `VPS_KNOWN_HOSTS` to reach the restricted `valorant-deploy` SSH account.
+Production runs from [deploy/dokploy/compose.yml](deploy/dokploy/compose.yml) as a Dokploy **Compose** (GitHub provider, branch `master`, compose path `./deploy/dokploy/compose.yml`). The compose file pulls the prebuilt image, so nothing is built on the server. On the host, under `/etc/dokploy/compose/<appName>/`:
 
-When migrating from Plesk, stop the old Node.js process before taking the final copy of `data/`. Copy the existing `.env` and put `config.json` inside the VPS's `data/` directory. Preserve the original storage mode and SQLite database, including any WAL files if present. Translate Plesk-specific absolute paths to paths within `/usr/app/data`. Keep these files outside Git and GitHub Actions. Enable deployment after the files are in place.
+| Path | Purpose |
+| :--- | :--- |
+| `code/` | Repository checkout, recreated on every deploy. Never store anything here. |
+| `files/bot.env` | The bot's `.env` (same keys as [`.env.example`](.env.example)), mounted read-only at `/run/secrets/bot.env`. |
+| `files/data/` | Persistent state: `config.json`, SQLite database, shop cache, logs. Mounted at `/usr/app/data`. |
 
-Check [the bot health endpoint](https://bot-valorant.krida.cloud/health) and test a Discord command after cutover. Compose checks that the Discord Gateway is ready. If an update fails this check, the deployment script starts the previous image. For a first deployment, restart Plesk if smoke tests fail.
+Both binds use `create_host_path: false`, so the container refuses to start when `bot.env` or `data/` is missing instead of booting with no configuration or no accounts. Put these files in place before the first deployment. `PUBLIC_URL` must be `https://bot-valorant.krida.cloud`.
+
+The domain is attached in Dokploy (Compose > Domains, port `3000`, HTTPS with Let's Encrypt). Dokploy injects the Traefik labels on deploy; no host port is published and no reverse proxy is configured by hand.
+
+**Deploying a new release:** wait for the workflow to finish, then open the Compose in Dokploy and click **Redeploy**. The compose pulls the image on every deploy. To pin a release or roll back, set `BOT_IMAGE` in the Compose > Environment tab (for example `ghcr.io/krizad/valorant-store-bot:sha-5fc10a7`) and redeploy; remove the variable to follow `latest` again.
+
+The health check reports ready only after the Discord Gateway is connected: [bot-valorant.krida.cloud/health](https://bot-valorant.krida.cloud/health). Test a Discord command after each deployment.
 
 ## ⚙️ Configuration & Environment Variables
 
