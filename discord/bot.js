@@ -10,7 +10,7 @@ import {
 import config from "../misc/config.js";
 import { getUser } from "../valorant/auth.js";
 import { fetchData } from "../valorant/cache.js";
-import { fetchRiotVersionData, initProxyManager, getProxyManager } from "../misc/util.js";
+import { fetchRiotVersionData, initProxyManager, getProxyManager, wait } from "../misc/util.js";
 import { s } from "../misc/languages.js";
 import { areAllShardsReady } from "../misc/shardMessage.js";
 import { registerInteractionLocale } from "../misc/settings.js";
@@ -53,23 +53,27 @@ client.on(Events.ClientReady, async () => {
 
     // deploy commands if different
     if (config.autoDeployCommands && (!client.shard || client.shard.ids[0] === 0)) {
-        const currentCommands = await client.application.commands.fetch();
+        try {
+            const currentCommands = await client.application.commands.fetch();
 
-        let shouldDeploy = currentCommands.size !== commands.length;
-        if (!shouldDeploy) for (const command of commands) {
-            try {
-                const correspondingCommand = currentCommands.find(c => c.equals(command));
-                if (!correspondingCommand) shouldDeploy = true;
-            } catch (e) {
-                shouldDeploy = true;
+            let shouldDeploy = currentCommands.size !== commands.length;
+            if (!shouldDeploy) for (const command of commands) {
+                try {
+                    const correspondingCommand = currentCommands.find(c => c.equals(command));
+                    if (!correspondingCommand) shouldDeploy = true;
+                } catch (e) {
+                    shouldDeploy = true;
+                }
+                if (shouldDeploy) break;
             }
-            if (shouldDeploy) break;
-        }
 
-        if (shouldDeploy) {
-            console.log("Slash commands are different! Deploying the new ones globally...");
-            await client.application.commands.set(commands);
-            console.log("Slash commands deployed!");
+            if (shouldDeploy) {
+                console.log("Slash commands are different! Deploying the new ones globally...");
+                await client.application.commands.set(commands);
+                console.log("Slash commands deployed!");
+            }
+        } catch (err) {
+            console.error("[Discord] Failed checking/deploying slash commands:", err?.message || err);
         }
     }
 
@@ -82,37 +86,73 @@ client.on("messageCreate", async (message) => {
 });
 
 client.on("interactionCreate", async (interaction) => {
+    try {
+        let maintenanceMessage;
+        if (config.maintenanceMode) maintenanceMessage = config.status || "The bot is currently under maintenance! Please be patient.";
+        else if (!areAllShardsReady()) maintenanceMessage = s(interaction).info.SHARDS_LOADING;
+        if (maintenanceMessage) {
+            if (interaction.isAutocomplete()) return await interaction.respond([{ name: maintenanceMessage, value: maintenanceMessage }]);
+            return await interaction.reply({ content: maintenanceMessage, ephemeral: true });
+        }
 
-    let maintenanceMessage;
-    if (config.maintenanceMode) maintenanceMessage = config.status || "The bot is currently under maintenance! Please be patient.";
-    else if (!areAllShardsReady()) maintenanceMessage = s(interaction).info.SHARDS_LOADING;
-    if (maintenanceMessage) {
-        if (interaction.isAutocomplete()) return await interaction.respond([{ name: maintenanceMessage, value: maintenanceMessage }]);
-        return await interaction.reply({ content: maintenanceMessage, ephemeral: true });
+        registerInteractionLocale(interaction);
+
+        const valorantUser = getUser(interaction.user.id);
+
+        if (interaction.isModalSubmit()) {
+            // the gotopage modal (opened by buttons) has its own handler
+            if (interaction.customId.startsWith("gotopage")) return await handleGotopageModalSubmit(interaction, valorantUser);
+            return await handleModalSubmit(interaction, valorantUser);
+        }
+        if (interaction.isCommand()) return await handleCommandInteraction(interaction, valorantUser);
+        if (interaction.isStringSelectMenu()) return await handleSelectMenuInteraction(interaction, valorantUser);
+        if (interaction.isButton()) return await handleButtonInteraction(interaction, valorantUser);
+        if (interaction.isAutocomplete()) return await handleAutocompleteInteraction(interaction);
+    } catch (err) {
+        console.error("[Discord] Unhandled interactionCreate error:", err);
     }
-
-    registerInteractionLocale(interaction);
-
-    const valorantUser = getUser(interaction.user.id);
-
-    if (interaction.isModalSubmit()) {
-        // the gotopage modal (opened by buttons) has its own handler
-        if (interaction.customId.startsWith("gotopage")) return await handleGotopageModalSubmit(interaction, valorantUser);
-        return await handleModalSubmit(interaction, valorantUser);
-    }
-    if (interaction.isCommand()) return await handleCommandInteraction(interaction, valorantUser);
-    if (interaction.isStringSelectMenu()) return await handleSelectMenuInteraction(interaction, valorantUser);
-    if (interaction.isButton()) return await handleButtonInteraction(interaction, valorantUser);
-    if (interaction.isAutocomplete()) return await handleAutocompleteInteraction(interaction);
 });
 
-// don't crash the bot, no matter what!
-process.on("uncaughtException", (err) => {
-    console.error("Uncaught exception!");
-    console.error(err.stack || err);
+client.on(Events.Error, (err) => {
+    console.error("[Discord Client] Error:", err?.message || err);
 });
 
-export const startBot = () => {
-    console.log("Logging in...");
-    client.login(config.token);
-}
+client.on(Events.Invalidated, () => {
+    console.error("[Discord Client] Session invalidated! Exiting so process manager can restart.");
+    process.exit(1);
+});
+
+const FATAL_LOGIN_CODES = new Set(["TokenInvalid", "DisallowedIntents"]);
+let loginStarted = false;
+
+export const startBot = async () => {
+    if (loginStarted) return;
+    loginStarted = true;
+
+    let attempt = 0;
+    while (!client.isReady()) {
+        attempt++;
+        const delayMs = Math.min(60_000, 5_000 * (2 ** Math.min(attempt - 1, 4)));
+        try {
+            console.log(attempt === 1 ? "Logging in..." : `Retrying Discord login (attempt ${attempt})...`);
+            await client.login(config.token);
+            return;
+        } catch (err) {
+            console.error(`[Discord] Login failed (attempt ${attempt}):`, err?.message || err);
+            if (FATAL_LOGIN_CODES.has(err?.code)) {
+                console.error("[Discord] Fatal login error (invalid token or intents). Exiting.");
+                process.exit(1);
+            }
+            const resetMatch = String(err?.message || "").match(/resets at (\S+)/);
+            let waitMs = delayMs;
+            if (resetMatch) {
+                const resetAt = Date.parse(resetMatch[1]);
+                if (!Number.isNaN(resetAt) && resetAt > Date.now()) {
+                    waitMs = Math.min(resetAt - Date.now() + 5_000, 12 * 60 * 60 * 1000);
+                }
+            }
+            console.warn(`[Discord] Retrying login in ${Math.round(waitMs / 1000)}s...`);
+            await wait(waitMs);
+        }
+    }
+};

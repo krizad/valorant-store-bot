@@ -1,5 +1,33 @@
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 
+const IMAGE_LOAD_TIMEOUT_MS = 8000;
+
+/**
+ * Fetches an image URL with an abortable timeout so stalled CDNs cannot hang /shop.
+ * @param {string} src
+ * @param {number} timeoutMs
+ * @returns {Promise<import("@napi-rs/canvas").Image|null>}
+ */
+async function loadImageWithTimeout(src, timeoutMs = IMAGE_LOAD_TIMEOUT_MS) {
+    if (!src) return null;
+    if (!/^https?:\/\//i.test(src)) {
+        return await loadImage(src);
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetch(src, { signal: controller.signal });
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        return await loadImage(buf);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /**
  * Service to generate a 2x2 grid storefront banner using @napi-rs/canvas
  */
@@ -37,13 +65,13 @@ export class CanvasBannerService {
             { x: marginX + cardWidth + gap, y: marginY + cardHeight + gap }
         ];
 
-        // Preload skin images in parallel to drastically improve speed
+        // Preload skin images in parallel with timeout to avoid hanging on slow CDNs
         const skinCards = skins.slice(0, 4);
         const loadedImages = await Promise.all(
             skinCards.map(async (skin) => {
                 if (!skin.icon) return null;
                 try {
-                    return await loadImage(skin.icon);
+                    return await loadImageWithTimeout(skin.icon);
                 } catch (e) {
                     console.warn(`[Canvas] Failed to load skin image for ${skin.name}:`, e.message);
                     return null;

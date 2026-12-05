@@ -149,7 +149,8 @@ export const checkAlerts = async () => {
                             }
 
                             else if(offers.rateLimit) {
-                                const waitMs = offers.rateLimit - Date.now();
+                                const rawWaitMs = typeof offers.rateLimit === "number" ? offers.rateLimit - Date.now() : 60_000;
+                                const waitMs = Math.max(1000, Math.min(rawWaitMs, (config.rateLimitCap || 600) * 1000));
                                 console.error(`I got ratelimited while checking alerts for user ${id} #${i} for ${Math.floor(waitMs / 1000)}s!`);
                                 await wait(waitMs);
                             }
@@ -375,6 +376,8 @@ export const sendDailyShop = async (id, shop, channelId, valorantUser, tryOnOthe
     await channel.send({
         content,
         ...rendered
+    }).catch((e) => {
+        console.error(`Could not send daily shop in #${channel.name || channelId}:`, e?.message || e);
     });
 }
 

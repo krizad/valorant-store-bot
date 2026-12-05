@@ -11,7 +11,7 @@ import {
     userRegion,
     riotClientHeaders,
 } from "../misc/util.js";
-import { addBundleData, addPrice, getSkin, getSkinFromSkinUuid } from "./cache.js";
+import { addBundleData, addPrices, getSkin, getSkinFromSkinUuid } from "./cache.js";
 import { addStore } from "../misc/stats.js";
 import config from "../misc/config.js";
 import { deleteUser, saveUser } from "./accountSwitcher.js";
@@ -66,13 +66,17 @@ export const getShop = async (id, account = null) => {
     // add to shop cache
     addShopCache(user.puuid, json);
 
-    // save individual skin offer prices from storefront
+    // save individual skin offer prices from storefront (single batched update)
     if (json.SkinsPanelLayout?.SingleItemStoreOffers) {
+        const priceMap = {};
         for (const offer of json.SkinsPanelLayout.SingleItemStoreOffers) {
             if (offer.OfferID && offer.Cost) {
                 const cost = offer.Cost[Object.keys(offer.Cost)[0]];
-                addPrice(offer.OfferID, cost);
+                if (cost !== undefined) priceMap[offer.OfferID] = cost;
             }
+        }
+        if (Object.keys(priceMap).length > 0) {
+            addPrices(priceMap);
         }
     }
 

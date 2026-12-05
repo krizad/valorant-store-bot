@@ -47,7 +47,21 @@ const tlsSigAlgs = [
 export const fetch = (url, options={}) => {
     if(config.logUrls) console.log("Fetching url " + url.substring(0, 200) + (url.length > 200 ? "..." : ""));
 
+    const timeoutMs = options.timeout ?? 25_000;
+
     return new Promise((resolve, reject) => {
+        let settled = false;
+        const finishResolve = (val) => {
+            if (settled) return;
+            settled = true;
+            resolve(val);
+        };
+        const finishReject = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+        };
+
         const req = https.request(url, {
             agent: options.proxy,
             method: options.method || "GET",
@@ -65,23 +79,31 @@ export const fetch = (url, options={}) => {
                 statusCode: resp.statusCode,
                 headers: resp.headers
             };
-            let chunks = [];
+            const chunks = [];
             resp.on('data', (chunk) => chunks.push(chunk));
             resp.on('end', () => {
                 res.body = Buffer.concat(chunks).toString(options.encoding || "utf8");
-                resolve(res);
+                finishResolve(res);
             });
             resp.on('error', err => {
                 console.error(err);
-                reject(err);
+                finishReject(err);
             });
         });
-        req.write(options.body || "");
-        req.end();
+
+        req.setTimeout(timeoutMs, () => {
+            const err = new Error(`HTTPS request timed out after ${timeoutMs}ms`);
+            err.code = "ETIMEDOUT";
+            req.destroy(err);
+        });
+
         req.on('error', err => {
             console.error(err);
-            reject(err);
+            finishReject(err);
         });
+
+        if (options.body) req.write(options.body);
+        req.end();
     });
 }
 
@@ -121,9 +143,14 @@ class Proxy {
             method: "CONNECT",
             path: hostname + ":443",
             headers: headers,
-            timeout: 10,
+            timeout: 5000,
         });
         console.log(`Sent proxy connection request to ${this.host}:${this.port} for ${hostname}`);
+
+        req.on("timeout", () => {
+            req.destroy();
+            reject(`Proxy ${this.host}:${this.port} CONNECT timed out!`);
+        });
 
         req.on("connect", (res, socket) => {
             console.log(`Proxy ${this.host}:${this.port} connected to ${hostname}!`);
@@ -444,18 +471,23 @@ export const getRiotVersionData = () => {
 export const fetchRiotVersionData = async () => {
     console.log("Fetching latest Valorant version number...");
 
-    const req = await fetch("https://valorant-api.com/v1/version");
-    if(req.statusCode !== 200) {
-        console.log(`Riot version data status code is ${req.statusCode}!`);
-        console.log(safeDump(req));
+    try {
+        const req = await fetch("https://valorant-api.com/v1/version");
+        if (req.statusCode !== 200) {
+            console.log(`Riot version data status code is ${req.statusCode}!`);
+            console.log(safeDump(req));
 
+            return null;
+        }
+
+        const json = JSON.parse(req.body);
+        if (json?.data) riotVersionData = json.data;
+
+        return riotVersionData;
+    } catch (err) {
+        console.warn("[Util] Failed fetching latest Valorant version:", err?.message || err);
         return null;
     }
-
-    const json = JSON.parse(req.body);
-    riotVersionData = json.data;
-
-    return riotVersionData;
 }
 
 // TODO: find out what how to automatically get the latest one of these

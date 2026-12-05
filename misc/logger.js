@@ -60,33 +60,66 @@ const sanitizeLog = (str) => {
 };
 
 const MAX_COMBINED_LOG_SIZE = 20 * 1024 * 1024; // 20 MB
+const LOG_RETENTION_DAYS = 14;
+let ensuredLogDir = null;
+let lastRotationCheckAt = 0;
+let lastLogCleanupDate = "";
+
+const cleanupOldLogs = (logDir) => {
+    try {
+        const cutoffMs = Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+        const files = fs.readdirSync(logDir);
+        for (const file of files) {
+            const match = file.match(/^bot-(\d{4}-\d{2}-\d{2})\.log$/);
+            if (!match) continue;
+            const fileTime = Date.parse(`${match[1]}T00:00:00Z`);
+            if (!Number.isNaN(fileTime) && fileTime < cutoffMs) {
+                fs.unlink(path.join(logDir, file), () => {});
+            }
+        }
+    } catch {
+        // Ignore cleanup errors
+    }
+};
 
 const writeToFile = (level, ...args) => {
     if (config.logToFile === false) return;
 
     try {
         const logDir = config.logDir || "data/logs";
-        if (!fs.existsSync(logDir)) {
-            fs.mkdirSync(logDir, { recursive: true });
+        if (ensuredLogDir !== logDir) {
+            if (!fs.existsSync(logDir)) {
+                fs.mkdirSync(logDir, { recursive: true });
+            }
+            ensuredLogDir = logDir;
         }
 
         const dateStr = getLocalDateString();
+        if (lastLogCleanupDate !== dateStr) {
+            lastLogCleanupDate = dateStr;
+            cleanupOldLogs(logDir);
+        }
+
         const dailyFilePath = path.join(logDir, `bot-${dateStr}.log`);
         const combinedFilePath = path.join(logDir, "bot.log");
 
         const prefix = `[${getLocalTimestamp()}] [${level.padEnd(5)}] ${shardString()}`;
         const content = sanitizeLog(`${prefix}${args.map(formatArg).join(" ")}\n`);
 
-        // Rotate bot.log if it exceeds maximum size
-        if (fs.existsSync(combinedFilePath)) {
-            try {
-                if (fs.statSync(combinedFilePath).size > MAX_COMBINED_LOG_SIZE) {
-                    const oldPath = path.join(logDir, "bot.log.old");
-                    if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
-                    fs.renameSync(combinedFilePath, oldPath);
+        // Check rotation at most once every 30s to reduce synchronous statSync I/O
+        const now = Date.now();
+        if (now - lastRotationCheckAt > 30_000) {
+            lastRotationCheckAt = now;
+            if (fs.existsSync(combinedFilePath)) {
+                try {
+                    if (fs.statSync(combinedFilePath).size > MAX_COMBINED_LOG_SIZE) {
+                        const oldPath = path.join(logDir, "bot.log.old");
+                        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+                        fs.renameSync(combinedFilePath, oldPath);
+                    }
+                } catch {
+                    // Ignore stat/rotation error and continue writing
                 }
-            } catch {
-                // Ignore stat/rotation error and continue writing
             }
         }
 

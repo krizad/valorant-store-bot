@@ -15,6 +15,19 @@ import { resolvePublicUrl } from "./config.js";
 export function startKeepAliveServer(port = process.env.PORT || 3000, getBotStatus = null) {
     const app = express();
 
+    let discoveredPublicUrl = null;
+
+    // Capture external public URL from incoming requests (fallback if PUBLIC_URL isn't set)
+    app.use((req, res, next) => {
+        if (!discoveredPublicUrl) {
+            const candidate = resolvePublicUrl(req);
+            if (candidate && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(candidate)) {
+                discoveredPublicUrl = candidate;
+            }
+        }
+        next();
+    });
+
     // CORS middleware for Chrome Extension & cross-origin API requests
     app.use((req, res, next) => {
         res.setHeader("Access-Control-Allow-Origin", "*");
@@ -39,14 +52,47 @@ export function startKeepAliveServer(port = process.env.PORT || 3000, getBotStat
         res.sendFile(zipPath);
     });
 
+    const startedAt = Date.now();
+    const STARTUP_GRACE_MS = 90_000;
+    const UNHEALTHY_DISCONNECT_MS = 120_000;
+    let lastReadyAt = null;
+    let disconnectedSince = null;
+
     // Health-check endpoint for UptimeRobot / cron pings
     app.get("/health", (req, res) => {
+        const now = Date.now();
         const botStatus = typeof getBotStatus === "function" ? getBotStatus() : {};
-        res.status(200).json({
-            status: "alive",
+        const isReady = Boolean(botStatus?.isReady);
+        const strict = req.query.strict === "1" || req.query.strict === "true";
+
+        if (isReady) {
+            lastReadyAt = now;
+            disconnectedSince = null;
+        } else if (!disconnectedSince) {
+            disconnectedSince = now;
+        }
+
+        const withinGrace = !lastReadyAt && (now - startedAt) < STARTUP_GRACE_MS;
+        const disconnectDurationMs = disconnectedSince ? now - disconnectedSince : 0;
+        const healthy = isReady || (!strict && withinGrace) || (!strict && disconnectDurationMs < UNHEALTHY_DISCONNECT_MS);
+
+        res.status(healthy ? 200 : 503).json({
+            status: isReady ? "alive" : (healthy ? "starting" : "unhealthy"),
             uptime: Math.floor(process.uptime()),
-            timestamp: new Date().toISOString(),
+            timestamp: new Date(now).toISOString(),
             memory: process.memoryUsage(),
+            bot: botStatus,
+            ...(isReady ? {} : { disconnectedForSec: Math.floor(disconnectDurationMs / 1000) })
+        });
+    });
+
+    // Strict readiness probe (returns 200 only when Discord Gateway is ready)
+    app.get("/ready", (req, res) => {
+        const botStatus = typeof getBotStatus === "function" ? getBotStatus() : {};
+        const isReady = Boolean(botStatus?.isReady);
+        res.status(isReady ? 200 : 503).json({
+            ready: isReady,
+            timestamp: new Date().toISOString(),
             bot: botStatus
         });
     });
@@ -184,6 +230,79 @@ export function startKeepAliveServer(port = process.env.PORT || 3000, getBotStat
             console.error("[Keep-Alive] HTTP server error:", err);
         }
     });
+
+    // Self-ping loop for shared hosting (Phusion Passenger idle timeout ~60s):
+    // sends an external HTTP request to /health every 25s so Passenger resets its idle timer.
+    const selfPingEnv = (process.env.KEEP_ALIVE_SELF_PING || "").trim().toLowerCase();
+    const runningUnderPassenger = isPassenger || process.env.IN_PASSENGER === "1";
+    const selfPingEnabled = selfPingEnv === "true" || (runningUnderPassenger && selfPingEnv !== "false");
+
+    if (selfPingEnabled) {
+        const rawInterval = Number.parseInt(process.env.KEEP_ALIVE_INTERVAL_MS || "25000", 10);
+        const intervalMs = Number.isFinite(rawInterval) ? Math.min(50_000, Math.max(10_000, rawInterval)) : 25_000;
+        let pingInFlight = false;
+        let loggedActiveUrl = null;
+        let lastWarnAt = 0;
+
+        const runSelfPing = async () => {
+            if (pingInFlight) return;
+
+            let baseUrl = resolvePublicUrl();
+            if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(baseUrl)) {
+                if (discoveredPublicUrl) {
+                    baseUrl = discoveredPublicUrl;
+                } else if (isPassenger) {
+                    // On Passenger without PUBLIC_URL or an initial external request, skip localhost
+                    return;
+                }
+            }
+
+            const targetUrl = `${baseUrl}/health`;
+            if (loggedActiveUrl !== targetUrl) {
+                loggedActiveUrl = targetUrl;
+                console.log(`[Keep-Alive] Self-ping active -> ${targetUrl} (every ${Math.round(intervalMs / 1000)}s)`);
+            }
+
+            pingInFlight = true;
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 5000);
+            try {
+                const res = await fetch(targetUrl, {
+                    method: "GET",
+                    signal: controller.signal,
+                    headers: { "User-Agent": "ValorantStoreBot-KeepAlive/1.0" }
+                });
+                if (!res.ok && res.status !== 503 && Date.now() - lastWarnAt > 5 * 60 * 1000) {
+                    lastWarnAt = Date.now();
+                    console.warn(`[Keep-Alive] Self-ping returned HTTP ${res.status}`);
+                }
+            } catch (err) {
+                if (Date.now() - lastWarnAt > 5 * 60 * 1000) {
+                    lastWarnAt = Date.now();
+                    console.warn(`[Keep-Alive] Self-ping failed (${targetUrl}):`, err?.message || err);
+                }
+            } finally {
+                clearTimeout(timeout);
+                pingInFlight = false;
+            }
+        };
+
+        const selfPingTimer = setInterval(() => {
+            void runSelfPing();
+        }, intervalMs);
+        selfPingTimer.unref?.();
+
+        // Trigger first check shortly after config/startup settles
+        const initialTimer = setTimeout(() => {
+            void runSelfPing();
+        }, 10_000);
+        initialTimer.unref?.();
+
+        server.on("close", () => {
+            clearInterval(selfPingTimer);
+            clearTimeout(initialTimer);
+        });
+    }
 
     return server;
 }

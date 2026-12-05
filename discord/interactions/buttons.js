@@ -209,10 +209,13 @@ export const handleButtonInteraction = async (interaction, valorantUser) => {
                 });
                 if (accountIndex !== "accessory" && accountIndex !== "daily" && accountIndex !== "c") {
                     const success = switchAccount(id, parseInt(accountIndex));
-                    if (!success) return await interaction.followUp({
-                        embeds: [basicEmbed(s(interaction).error.ACCOUNT_NOT_FOUND)],
-                        ephemeral: true
-                    });
+                    if (!success) {
+                        await message.edit({ components: switchAccountButtons(interaction, customId, true, false, id) }).catch(() => {});
+                        return await interaction.followUp({
+                            embeds: [basicEmbed(s(interaction).error.ACCOUNT_NOT_FOUND)],
+                            ephemeral: true
+                        });
+                    }
                 }
 
                 let newMessage;
@@ -231,6 +234,11 @@ export const handleButtonInteraction = async (interaction, valorantUser) => {
                     const [, weaponTypeIndex] = interaction.customId.split('/')[1].split('-');
                     const weaponType = Object.values(WeaponTypeUuid)[parseInt(weaponTypeIndex)];
                     newMessage = await collectionOfWeaponEmbed(interaction, id, valorantUser, weaponType, (await getSkins(valorantUser)).skins);
+                }
+
+                if (!newMessage) {
+                    await message.edit({ components: switchAccountButtons(interaction, customId, true, false, id) }).catch(() => {});
+                    return;
                 }
 
                 if (!newMessage.components) newMessage.components = switchAccountButtons(interaction, customId, true, false, id);

@@ -514,6 +514,7 @@ export const handleCommandInteraction = async (interaction, valorantUser) => {
 
                         await interaction.reply({
                             embeds: [basicEmbed(s(interaction).info.SPECIFIC_ACCOUNT_DELETED.f({ n: targetIndex, u: usernameOfDeleted }, interaction))],
+                            ephemeral: true
                         });
                     } else {
                         deleteWholeUser(interaction.user.id);

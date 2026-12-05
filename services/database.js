@@ -41,6 +41,20 @@ export function getDatabase(customPath = null) {
 }
 
 /**
+ * Gracefully closes the active SQLite connection if open (flushing WAL).
+ */
+export function closeDatabase() {
+    if (!dbInstance) return;
+    try {
+        dbInstance.close();
+    } catch (err) {
+        console.error("[SQLite] Error closing database:", err?.message || err);
+    } finally {
+        dbInstance = null;
+    }
+}
+
+/**
  * Creates required tables and indexes if they do not exist.
  * @param {Database.Database} db
  */
