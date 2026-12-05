@@ -17,7 +17,11 @@ const HTTP_PORT = process.env.PORT || 3000;
 const httpServer = startKeepAliveServer(HTTP_PORT, () => ({
     isReady: client?.isReady?.() || false,
     ping: client?.ws?.ping ?? -1,
-    tag: client?.user?.tag || null
+    tag: client?.user?.tag || null,
+    id: client?.user?.id ?? null,
+    guildCount: client?.guilds?.cache?.size ?? null,
+    userCount: client?.guilds?.cache?.reduce?.((acc, guild) => acc + (guild.memberCount || 0), 0) ?? null,
+    readyAt: client?.readyAt ? new Date(client.readyAt).toISOString() : null
 }));
 
 // 2. Load configuration & start Discord client

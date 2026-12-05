@@ -205,7 +205,7 @@ The domain is attached in Dokploy (Compose > Domains, port `3000`, HTTPS with Le
 
 **Deploying a new release:** wait for the workflow to finish, then open the Compose in Dokploy and click **Redeploy**. The compose pulls the image on every deploy. To pin a release or roll back, set `BOT_IMAGE` in the Compose > Environment tab (for example `ghcr.io/krizad/valorant-store-bot:sha-5fc10a7`) and redeploy; remove the variable to follow `latest` again.
 
-The health check reports ready only after the Discord Gateway is connected: [bot-valorant.krida.cloud/health](https://bot-valorant.krida.cloud/health). Test a Discord command after each deployment.
+The health check reports ready only after the Discord Gateway is connected: [bot-valorant.krida.cloud/health](https://bot-valorant.krida.cloud/health). A richer machine-readable status (ping, guilds, uptime, memory, exact disconnect duration) lives at [/api/status](https://bot-valorant.krida.cloud/api/status), and the root path serves a short landing page. Test a Discord command after each deployment.
 
 ## ⚙️ Configuration & Environment Variables
 

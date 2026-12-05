@@ -3,6 +3,7 @@ import path from "node:path";
 import express from "express";
 import { getLoginSession, updateLoginSession } from "./sessionStore.js";
 import { renderWebPortalHtml, renderExpiredOrInvalidHtml } from "./webPortalHtml.js";
+import { renderHomePageHtml } from "./homePageHtml.js";
 import { queueCookiesLogin, queueRedirectUrlLogin, waitForAuthQueueResponse } from "../valorant/authQueue.js";
 import { getUser } from "../valorant/auth.js";
 import { resolvePublicUrl } from "./config.js";
@@ -98,8 +99,54 @@ export function startKeepAliveServer(port = process.env.PORT || 3000, getBotStat
         });
     });
 
+    // Machine-readable status with exact values: unlike /health there is no
+    // grace window — this always answers 200 and lets "ok" carry readiness.
+    app.get("/api/status", (req, res) => {
+        const now = Date.now();
+        const botStatus = typeof getBotStatus === "function" ? getBotStatus() : {};
+        const isReady = Boolean(botStatus?.isReady);
+        const disconnectDurationMs = disconnectedSince ? now - disconnectedSince : 0;
+        const readyAtMs = botStatus?.readyAt ? Date.parse(botStatus.readyAt) : null;
+        const mem = process.memoryUsage();
+        res.status(200).json({
+            ok: isReady,
+            service: "valorant-store-bot",
+            timestamp: new Date(now).toISOString(),
+            uptime: {
+                seconds: Math.floor((now - startedAt) / 1000),
+                startedAt: new Date(startedAt).toISOString(),
+                readyAt: botStatus?.readyAt ?? null,
+                readyForSec: readyAtMs && isReady ? Math.floor((now - readyAtMs) / 1000) : null,
+            },
+            discord: {
+                ready: isReady,
+                ping: botStatus?.ping ?? null,
+                tag: botStatus?.tag ?? null,
+                id: botStatus?.id ?? null,
+                guilds: botStatus?.guildCount ?? null,
+                users: botStatus?.userCount ?? null,
+                disconnectedForSec: Math.floor(disconnectDurationMs / 1000),
+            },
+            process: {
+                node: process.version,
+                pid: process.pid,
+                env: process.env.NODE_ENV ?? "production",
+                memory: {
+                    rssMb: Math.round(mem.rss / 1024 / 1024),
+                    heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+                },
+            },
+            links: {
+                home: "/",
+                health: "/health",
+                extension: "/download/extension",
+            },
+        });
+    });
+
     app.get("/", (req, res) => {
-        res.status(200).send("<h3>Valorant Store Discord Bot is running (HTTP Keep-Alive Active).</h3>");
+        res.status(200).setHeader("Content-Type", "text/html; charset=utf-8");
+        res.send(renderHomePageHtml({ publicUrl: resolvePublicUrl(req) }));
     });
 
     // Web Authentication Portal Page
