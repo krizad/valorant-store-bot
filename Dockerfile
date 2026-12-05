@@ -1,7 +1,8 @@
-FROM node:20-alpine
+FROM node:22-bookworm-slim AS dependencies
 
-# Install libc6-compat and build tools for native Skia @napi-rs/canvas & better-sqlite3 module support on Alpine
-RUN apk add --no-cache libc6-compat python3 make g++
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /usr/app
 
@@ -10,6 +11,15 @@ COPY package.json package-lock.json ./
 
 # Install production dependencies inside the container
 RUN npm ci --omit=dev
+
+FROM node:22-bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core fonts-thai-tlwg \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /usr/app
+COPY --from=dependencies /usr/app/node_modules ./node_modules
 
 # Copy all current source code (respecting .dockerignore)
 COPY . .

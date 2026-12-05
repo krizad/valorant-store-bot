@@ -187,6 +187,16 @@ docker compose -f docker-compose.dev.yml up -d
 
 ---
 
+### Hostinger VPS
+
+The [Docker workflow](.github/workflows/docker.yml) publishes a multi-architecture image to GHCR. It deploys that exact image digest from `master` when the repository variable `HOSTINGER_DEPLOY_ENABLED` is set to `true`.
+
+The VPS uses `/etc/valorant-store-bot` for [Compose](deploy/hostinger/compose.yaml), the [deployment script](deploy/hostinger/deploy-image.sh), `.env`, and the persistent `data/` directory. Set `PUBLIC_URL=https://bot-valorant.krida.cloud` in the server's `.env`. Nginx terminates HTTPS and forwards requests to `127.0.0.1:3013`. GitHub's `hostinger-production` environment uses `VPS_HOST` and the secrets `VPS_SSH_KEY` and `VPS_KNOWN_HOSTS` to reach the restricted `valorant-deploy` SSH account.
+
+When migrating from Plesk, stop the old Node.js process before taking the final copy of `data/`. Copy the existing `.env` and put `config.json` inside the VPS's `data/` directory. Preserve the original storage mode and SQLite database, including any WAL files if present. Translate Plesk-specific absolute paths to paths within `/usr/app/data`. Keep these files outside Git and GitHub Actions. Enable deployment after the files are in place.
+
+Check [the bot health endpoint](https://bot-valorant.krida.cloud/health) and test a Discord command after cutover. Compose checks that the Discord Gateway is ready. If an update fails this check, the deployment script starts the previous image. For a first deployment, restart Plesk if smoke tests fail.
+
 ## ⚙️ Configuration & Environment Variables
 
 The bot uses a dual configuration system: environment variables (`.env`) for deployment credentials and `config.json` for fine-grained bot behavior.
