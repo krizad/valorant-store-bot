@@ -34,7 +34,7 @@ ValorantStoreCheck/
 ├── Dockerfile                # Container build instructions (Node 18 Alpine)
 ├── docker-compose.yml        # Docker compose service definition (local build)
 ├── deploy/
-│   └── dokploy/compose.yml   # Production deployment: Dokploy Compose pulling the prebuilt GHCR image
+│   └── dokploy/compose.yml   # Production deployment: Dokploy Compose building on the server, auto-deploy on push
 │
 ├── discord/                  # Discord bot logic
 │   ├── bot.js                # Bot core: client setup, ClientReady startup, interaction routing
@@ -272,7 +272,7 @@ docker-compose up -d --build
 ```
 
 ### Production (Dokploy)
-Pushing to `master` publishes the image to GHCR. Deploy it from the Dokploy dashboard: open the Compose and click **Redeploy** (see the "Dokploy" section of the README).
+Pushing to `master` auto-deploys: Dokploy builds the image from the checkout on the server and swaps the container (see the "Dokploy" section of the README).
 
 ### Diagnostic Tool
 
