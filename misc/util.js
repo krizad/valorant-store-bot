@@ -1,3 +1,4 @@
+import {logFailure} from "./operationStatus.js";
 import {rarityEmoji} from "../discord/emoji.js";
 import {ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionsBitField, MessageFlags} from "discord.js";
 import {getItem, getRarity} from "../valorant/cache.js";
@@ -45,7 +46,7 @@ const tlsSigAlgs = [
 
 // all my homies hate node-fetch
 export const fetch = (url, options={}) => {
-    if(config.logUrls) console.log("Fetching url " + url.substring(0, 200) + (url.length > 200 ? "..." : ""));
+    if(config.logUrls) console.log("Fetching url " + new URL(url).hostname);
 
     const timeoutMs = options.timeout ?? 25_000;
 
@@ -86,7 +87,7 @@ export const fetch = (url, options={}) => {
                 finishResolve(res);
             });
             resp.on('error', err => {
-                console.error(err);
+                logFailure("HTTP response", err);
                 finishReject(err);
             });
         });
@@ -98,7 +99,7 @@ export const fetch = (url, options={}) => {
         });
 
         req.on('error', err => {
-            console.error(err);
+            logFailure("HTTP request", err);
             finishReject(err);
         });
 
@@ -385,28 +386,11 @@ export const getProxyManager = () => proxyManager;
 
 /**
  * Safe representation of an HTTP response / JSON payload for logging.
- * Never includes response headers — they contain session cookies (ssid/sid)
- * and proxy credentials — and truncates bodies so logs stay small.
+ * Headers and response bodies can contain credentials. Only log the HTTP status.
  */
-export const safeDump = (obj) => {
-    if(!obj || typeof obj !== "object") return obj;
-
-    if(typeof obj.statusCode === "number") { // HTTP response from our fetch() helper
-        const summary = { statusCode: obj.statusCode };
-        if(obj.headers?.["content-type"]) summary.contentType = obj.headers["content-type"];
-        if(typeof obj.body === "string") {
-            summary.bodyPreview = obj.body.slice(0, 200) + (obj.body.length > 200 ? "…" : "");
-        }
-        return summary;
-    }
-
-    try { // arbitrary JSON payload
-        const str = JSON.stringify(obj);
-        return { preview: str.slice(0, 200) + (str.length > 200 ? "…" : "") };
-    } catch {
-        return String(obj);
-    }
-};
+export const safeDump = obj => ({
+    statusCode: Number.isInteger(obj?.statusCode) ? obj.statusCode : undefined
+});
 
 // Riot's OAuth redirect URL (e.g. https://playvalorant.com/opt_in#access_token=...)
 // is how the browser hands a login session back — this tells it apart from a raw

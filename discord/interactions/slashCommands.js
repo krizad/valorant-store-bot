@@ -21,7 +21,7 @@ import { queueCookiesLogin, queueRedirectUrlLogin, waitForAuthQueueResponse } fr
 import { renderBattlepassProgress } from "../../valorant/battlepass.js";
 import {
     deleteUser,
-    deleteWholeUser,
+    logoutUser,
     findTargetAccountIndex,
     getNumberOfAccounts,
     readUserJson,
@@ -50,6 +50,7 @@ import {
     valMaintenancesEmbeds
 } from "../embed.js";
 import { getSetting, handleSettingsSetCommand, handleSettingsViewCommand } from "../../misc/settings.js";
+import { requestForgetAll } from "./forgetAll.js";
 import { handleError } from "./handleError.js";
 
 export const handleCommandInteraction = async (interaction, valorantUser) => {
@@ -84,7 +85,7 @@ export const handleCommandInteraction = async (interaction, valorantUser) => {
                     const message = await fetchShop(interaction, targetValorantUser, targetUser.id);
                     await interaction.followUp(message);
 
-                    console.log(`Sent ${targetUser.tag}'s shop!`); // also logged if maintenance/login failed
+                    console.log("[Discord] /shop response delivered");
 
                     break;
                 }
@@ -116,7 +117,7 @@ export const handleCommandInteraction = async (interaction, valorantUser) => {
                     const message = await fetchShop(interaction, targetValorantUser, targetUser.id, "accessory");
                     await interaction.followUp(message);
 
-                    console.log(`Sent ${targetUser.tag}'s accessory shop!`);
+                    console.log("[Discord] /accessoryshop response delivered");
 
                     break;
                 }
@@ -219,7 +220,7 @@ export const handleCommandInteraction = async (interaction, valorantUser) => {
 
                     const balance = await getBalance(interaction.user.id);
 
-                    if (!balance.success) return await interaction.followUp(authFailureMessage(interaction, balance, "**Could not fetch your balance**, most likely you got logged out. Try logging in again."));
+                    if (!balance.success) return await interaction.followUp(authFailureMessage(interaction, balance, s(interaction).error.AUTH_ERROR_BALANCE));
 
                     const theVPEmoji = await VPEmojiPromise;
                     const theRadEmoji = await RadEmojiPromise || "";
@@ -375,14 +376,6 @@ export const handleCommandInteraction = async (interaction, valorantUser) => {
                     break;
                 }
                 case "login": {
-                    const json = readUserJson(interaction.user.id);
-                    if (json && json.accounts.length >= config.maxAccountsPerUser) {
-                        return await interaction.reply({
-                            embeds: [basicEmbed(s(interaction).error.TOO_MANY_ACCOUNTS.f({ n: config.maxAccountsPerUser }))],
-                            ephemeral: true
-                        });
-                    }
-
                     const ssidOption = interaction.options.get("ssid")?.value;
                     if (ssidOption) {
                         await defer(interaction, true);
@@ -410,7 +403,7 @@ export const handleCommandInteraction = async (interaction, valorantUser) => {
                             embed = basicEmbed(s(interaction).info.LOGGED_IN.f({ u: user.username }));
                         } else {
                             console.log(`${interaction.user.tag} SSID login failed`);
-                            embed = basicEmbed(s(interaction).error.INVALID_COOKIES);
+                            embed = basicEmbed(success?.accountLimit ? s(interaction).error.TOO_MANY_ACCOUNTS.f({n: config.maxAccountsPerUser}) : s(interaction).error.INVALID_COOKIES);
                         }
 
                         return await interaction.followUp({
@@ -478,7 +471,7 @@ export const handleCommandInteraction = async (interaction, valorantUser) => {
                         embed = basicEmbed(s(interaction).info.LOGGED_IN.f({ u: user.username }));
                     } else {
                         console.log(`${interaction.user.tag} cookies login failed`);
-                        embed = basicEmbed(s(interaction).error.INVALID_COOKIES);
+                        embed = basicEmbed(success?.accountLimit ? s(interaction).error.TOO_MANY_ACCOUNTS.f({n: config.maxAccountsPerUser}) : s(interaction).error.INVALID_COOKIES);
                     }
 
                     await interaction.followUp({
@@ -496,36 +489,23 @@ export const handleCommandInteraction = async (interaction, valorantUser) => {
                         ephemeral: true
                     });
 
-                    const targetAccount = interaction.options.get("account") && interaction.options.get("account").value;
-                    if (targetAccount) {
-                        const targetIndex = findTargetAccountIndex(interaction.user.id, targetAccount);
+                    const id = interaction.user.id;
+                    const query = interaction.options.get("account")?.value;
+                    const logout = interaction.commandName === "logout";
+                    if (!logout && !query) return await requestForgetAll(interaction);
 
-                        if (targetIndex === null) return await interaction.reply({
-                            embeds: [basicEmbed(s(interaction).error.ACCOUNT_NOT_FOUND)],
-                            ephemeral: true
-                        });
+                    const index = query ? findTargetAccountIndex(id, query) : readUserJson(id).currentAccount;
+                    if (!index) return await interaction.reply({
+                        embeds: [basicEmbed(s(interaction).error.ACCOUNT_NOT_FOUND)],
+                        ephemeral: true
+                    });
 
-                        if (targetIndex > accountCount) return await interaction.reply({
-                            embeds: [basicEmbed(s(interaction).error.ACCOUNT_NUMBER_TOO_HIGH.f({ n: accountCount }))],
-                            ephemeral: true
-                        });
-
-                        const usernameOfDeleted = deleteUser(interaction.user.id, targetIndex);
-
-                        await interaction.reply({
-                            embeds: [basicEmbed(s(interaction).info.SPECIFIC_ACCOUNT_DELETED.f({ n: targetIndex, u: usernameOfDeleted }, interaction))],
-                            ephemeral: true
-                        });
-                    } else {
-                        deleteWholeUser(interaction.user.id);
-                        console.log(`${interaction.user.tag} deleted their account`);
-
-                        await interaction.reply({
-                            embeds: [basicEmbed(s(interaction).info.ACCOUNT_DELETED)],
-                            ephemeral: true
-                        });
-                    }
-                    break;
+                    const username = logout ? logoutUser(id, index) : deleteUser(id, index);
+                    const text = logout ? s(interaction).info.LOGGED_OUT : s(interaction).info.SPECIFIC_ACCOUNT_DELETED;
+                    return await interaction.reply({
+                        embeds: [basicEmbed(text.f({n: index, u: username}, interaction))],
+                        ephemeral: true
+                    });
                 }
                 case "collection": {
                     let targetUser = interaction.user;

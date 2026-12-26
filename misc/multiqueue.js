@@ -67,7 +67,7 @@ const MQ_REQUEST_TIMEOUT = 60 * 1000; // don't let a dead shard hang the request
 const mqSendMessage  = async (type, params={}) => {
     return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
-            reject(`Multiqueue request "${type}" timed out`);
+            reject(Object.assign(new Error("Multiqueue request timed out"), {code: "ETIMEDOUT"}));
         }, MQ_REQUEST_TIMEOUT);
 
         sendMQRequest(type, params, (message) => {
@@ -82,16 +82,16 @@ const mqSendMessage  = async (type, params={}) => {
 }
 
 export const mqGetShop = async (id, account=null) => await mqSendMessage("getShop", {id, account});
-export const mqLoginUsernamePass = async (id, username, password) => await mqSendMessage("loginUsernamePass", {id, username, password});
+export const mqLoginUsernamePass = async (id, username, password, refreshPuuid) => await mqSendMessage("loginUsernamePass", {id, username, password, refreshPuuid});
 export const mqLogin2fa = async (id, code) => await mqSendMessage("login2fa", {id, code});
-export const mqLoginCookies = async (id, cookies) => await mqSendMessage("loginCookies", {id, cookies});
+export const mqLoginCookies = async (id, cookies, refreshPuuid) => await mqSendMessage("loginCookies", {id, cookies, refreshPuuid});
 export const mqLoginRedirect = async (id, redirectUrl) => await mqSendMessage("loginRedirect", {id, redirectUrl});
 export const mqNullOperation = async (timeout) => await mqSendMessage("nullOperation", {timeout});
 export const mqGetAuthQueueItemStatus = async (c) => await mqSendMessage("getAuthQueueItemStatus", {c});
 
 
 const mqProcessRequest = async ({mqid, mqtype, params}) => {
-    console.log("Processing MQ request", mqid, mqtype, JSON.stringify(params).substring(0, 200));
+    console.log("Processing MQ request", mqid, mqtype);
 
     let response;
     try {
@@ -103,8 +103,8 @@ const mqProcessRequest = async ({mqid, mqtype, params}) => {
             }
 
             case "loginUsernamePass": {
-                const {id, username, password} = params;
-                response = await queueUsernamePasswordLogin(id, username, password);
+                const {id, username, password, refreshPuuid} = params;
+                response = await queueUsernamePasswordLogin(id, username, password, refreshPuuid);
                 break;
             }
 
@@ -115,8 +115,8 @@ const mqProcessRequest = async ({mqid, mqtype, params}) => {
             }
 
             case "loginCookies": {
-                const {id, cookies} = params;
-                response = await queueCookiesLogin(id, cookies);
+                const {id, cookies, refreshPuuid} = params;
+                response = await queueCookiesLogin(id, cookies, refreshPuuid);
                 break;
             }
 
@@ -144,8 +144,7 @@ const mqProcessRequest = async ({mqid, mqtype, params}) => {
     } catch (e) {
         // always respond, otherwise the requesting shard hangs forever and the callback leaks
         console.error(`Error processing MQ request ${mqid} (${mqtype})!`);
-        console.error(e);
-        response = { error: e?.message || String(e) };
+        response = { success: false, error: "queue_failed" };
     }
 
     await sendMQResponse(mqid, response);

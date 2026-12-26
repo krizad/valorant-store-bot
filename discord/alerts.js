@@ -1,5 +1,5 @@
+import {checks, logFailure, recordCheck} from "../misc/operationStatus.js";
 import {
-    discordTag,
     fetchChannel,
     getChannelGuildId,
     removeAlertActionRow,
@@ -8,7 +8,7 @@ import {
     wait,
     removeAlertButton
 } from "../misc/util.js";
-import {authUser, deleteUserAuth, getUser, getUserList} from "../valorant/auth.js";
+import {authUser, getUser, getUserList} from "../valorant/auth.js";
 import {getOffers} from "../valorant/shop.js";
 import {getSkin} from "../valorant/cache.js";
 import {alertsPageEmbed, authFailureMessage, basicEmbed, renderOffers, VAL_COLOR_1, skinEmbed} from "./embed.js";
@@ -19,7 +19,7 @@ import {readUserJson, saveUser} from "../valorant/accountSwitcher.js";
 import {sendShardMessage} from "../misc/shardMessage.js";
 import {VPEmoji} from "./emoji.js";
 import {getSetting} from "../misc/settings.js";
-import { ActionRowBuilder } from "discord.js";
+import { ActionRowBuilder, escapeMarkdown } from "discord.js";
 
 /* Alert format: {
  *     uuid: skin uuid
@@ -93,120 +93,105 @@ export const removeAlert = (id, uuid) => {
     return alertCount > user.alerts.length;
 }
 
-export const checkAlerts = async () => {
-    if(client.shard && !client.shard.ids.includes(0)) return; // only run on the first shard
-
-    console.log("Checking new shop skins for alerts...");
-
-    try {
-        let shouldWait = false;
-
-        for(const id of getUserList()) {
-            try {
-                let credsExpiredAlerts = false;
-
-                const userJson = readUserJson(id);
-                if(!userJson) continue;
-
-                const accountCount = userJson.accounts.length;
-                for(let i = 1; i <= accountCount; i++) {
-
-                    const rawUserAlerts = alertsForUser(id, i);
-                    const dailyShopChannel = getSetting(id, "dailyShop");
-                    if(!rawUserAlerts?.length && !dailyShopChannel) continue;
-                    if(!rawUserAlerts?.length && dailyShopChannel && i !== userJson.currentAccount) continue;
-
-                    if(shouldWait) {
-                        await wait(config.delayBetweenAlerts); // to prevent being ratelimited
-                        shouldWait = false;
-                    }
-
-                    const valorantUser = getUser(id, i);
-                    const discordUser = client.users.cache.get(id);
-                    const discordUsername = discordUser ? discordUser.username : id;
-                    console.log(`Checking user ${discordUsername}'s ${valorantUser.username} account (${i}/${accountCount}) for alerts...`);
-
-                    const userAlerts = removeDupeAlerts(rawUserAlerts);
-                    if(userAlerts.length !== rawUserAlerts.length) {
-                        valorantUser.alerts = userAlerts;
-                        saveUser(valorantUser, i);
-                    }
-
-                    let offers;
-                    let maintenanceRetries = 0;
-                    do { // retry loop in case of rate limit or maintenance
-                        offers = await getOffers(id, i);
-                        shouldWait = valorantUser.auth && !offers.cached;
-
-                        if(!offers.success) {
-                            if(offers.maintenance) {
-                                if(++maintenanceRetries > 3) { // don't block the queue for days during long maintenance windows
-                                    console.error(`Valorant servers still under maintenance after ${maintenanceRetries - 1} waits, skipping user ${id} #${i}`);
-                                    break;
-                                }
-                                console.log("Valorant servers are under maintenance, waiting 15min before continuing alert checks...");
-                                await wait(15 * 60 * 1000);
-                            }
-
-                            else if(offers.rateLimit) {
-                                const rawWaitMs = typeof offers.rateLimit === "number" ? offers.rateLimit - Date.now() : 60_000;
-                                const waitMs = Math.max(1000, Math.min(rawWaitMs, (config.rateLimitCap || 600) * 1000));
-                                console.error(`I got ratelimited while checking alerts for user ${id} #${i} for ${Math.floor(waitMs / 1000)}s!`);
-                                await wait(waitMs);
-                            }
-
-                            else {
-                                if(!credsExpiredAlerts) {
-                                    if(valorantUser.authFailures < config.authFailureStrikes) {
-                                        valorantUser.authFailures++;
-                                        if(offers.missingToken) saveUser(valorantUser);
-                                        credsExpiredAlerts = userAlerts;
-                                    }
-                                }
-
-                                if(!offers.missingToken) deleteUserAuth(valorantUser);
-                                break;
-                            }
-                        }
-
-                    } while(!offers.success);
-
-                    if(offers.success && offers.offers) {
-                        if(dailyShopChannel && i === userJson.currentAccount) await sendDailyShop(id, offers, dailyShopChannel, valorantUser);
-
-                        const positiveAlerts = userAlerts.filter(alert => offers.offers.includes(alert.uuid));
-                        if(positiveAlerts.length) await sendAlert(id, i, positiveAlerts, offers.expires);
-                    }
-                }
-
-                if(credsExpiredAlerts) {
-                    // user login is invalid
-                    const channelsSent = [];
-                    for(const alert of credsExpiredAlerts) {
-                        if(!channelsSent.includes(alert.channel_id)) {
-                            await sendCredentialsExpired(id, alert);
-                            channelsSent.push(alert.channel_id);
-                        }
-                    }
-                }
-            } catch(e) {
-                console.error("There was an error while trying to fetch and send alerts for user " + discordTag(id));
-                console.error(e);
-            }
-        }
-
-        console.log("Finished checking alerts!");
-    } catch(e) {
-        // should I send messages in the discord channels?
-        console.error("There was an error while trying to send alerts!");
-        console.error(e);
+export async function getAlertOffers(fetchOffers, sleep = wait) {
+    for (let retry = 0; ; retry++) {
+        const result = await fetchOffers();
+        if (result.success || retry >= 3) return result;
+        if (result.maintenance) {
+            await sleep(15 * 60_000);
+        } else if (result.rateLimit) {
+            // Never retry before Retry-After. Skip long or unknown blocks.
+            if (typeof result.rateLimit !== "number") return result;
+            const delay = Math.max(1000, result.rateLimit - Date.now());
+            if (delay > Math.min(config.rateLimitCap || 600, 60) * 1000) return result;
+            await sleep(delay);
+        } else return result;
     }
 }
+
+async function notifyExpired(id, index, user, alerts, dailyChannel) {
+    const current = getUser(id, index);
+    if (!current || current.puuid !== user.puuid || current.authFailures >= config.authFailureStrikes) return;
+    if (current.auth && current.auth.rso !== user.auth?.rso) return;
+    const channels = new Set(alerts.map(alert => alert.channel_id));
+    if (dailyChannel) channels.add(dailyChannel);
+    current.authFailures++;
+    saveUser(current);
+    for (const channel_id of channels) {
+        await sendCredentialsExpired(id, {channel_id, account: index});
+    }
+}
+
+export const checkAlerts = async () => {
+    if (client.shard && !client.shard.ids.includes(0)) return;
+    if (checks.alerts.status === "running") return;
+    checks.alerts.status = "running";
+    let failed = false;
+    let shouldWait = false;
+    console.log("Checking new shop skins for alerts...");
+    try {
+        for (const id of getUserList()) {
+            const data = readUserJson(id);
+            if (!data) continue;
+            for (let i = 1; i <= data.accounts.length; i++) {
+                try {
+                    const user = getUser(id, i);
+                    if (!user?.auth) continue;
+                    const dailyChannel = i === data.currentAccount && getSetting(id, "dailyShop");
+                    const alerts = removeDupeAlerts(user.alerts);
+                    if (!alerts.length && !dailyChannel) continue;
+                    if (alerts.length !== user.alerts.length) {
+                        user.alerts = alerts;
+                        saveUser(user, i);
+                    }
+                    if (shouldWait) await wait(config.delayBetweenAlerts);
+                    shouldWait = true;
+                    const offers = await getAlertOffers(() => {
+                        const current = getUser(id, i);
+                        if (!current?.auth || current.puuid !== user.puuid) return {cancelled: true};
+                        return getOffers(id, i);
+                    });
+                    shouldWait = !offers.cached;
+                    if (offers.cancelled) continue;
+                    if (!offers.success) {
+                        failed = true;
+                        if (offers.sessionExpired || offers.missingToken) {
+                            await notifyExpired(id, i, user, alerts, dailyChannel);
+                        }
+                        continue;
+                    }
+
+                    const current = getUser(id, i);
+                    if (!current?.auth || current.puuid !== user.puuid) continue;
+                    if (current.authFailures) {
+                        current.authFailures = 0;
+                        saveUser(current);
+                    }
+                    if (dailyChannel && readUserJson(id)?.currentAccount === i) {
+                        if (!await sendDailyShop(id, offers, dailyChannel, current)) failed = true;
+                    }
+                    const matches = alerts.filter(alert => offers.offers.includes(alert.uuid));
+                    if (matches.length && !await sendAlert(id, i, matches, offers.expires)) failed = true;
+                } catch (error) {
+                    failed = true;
+                    logFailure("Alert account", error);
+                }
+            }
+        }
+    } catch (error) {
+        failed = true;
+        logFailure("Alert scan", error);
+    } finally {
+        recordCheck("alerts", failed ? "partial_failure" : "ok");
+        console.log("Finished checking alerts:", checks.alerts.status);
+    }
+};
 
 export const sendAlert = async (id, account, alerts, expires, tryOnOtherShard=true, alertsLength=alerts.length) => {
     const user = client.users.cache.get(id);
     const username = user ? user.username : id;
 
+    let sent = true;
     let filteredAlerts = {};
     /* filteredAlerts looks like this:
     {
@@ -237,7 +222,7 @@ export const sendAlert = async (id, account, alerts, expires, tryOnOtherShard=tr
                     alerts: filteredAlerts[channel_id],
                     id, account, expires, alertsLength
                 });
-            }
+            } else sent = false;
             continue;
         }
 
@@ -271,6 +256,7 @@ export const sendAlert = async (id, account, alerts, expires, tryOnOtherShard=tr
             for(const alert of batch) {
                 const skin = await getSkin(alert.uuid);
                 if(!skin) {
+                    sent = false;
                     console.error(`Skin ${alert.uuid} for alert not found in cache, skipping`);
                     continue;
                 }
@@ -298,18 +284,13 @@ export const sendAlert = async (id, account, alerts, expires, tryOnOtherShard=tr
 
             if(!message.embeds.length) continue;
 
-            await channel.send(message).catch(async e => {
-                console.error(`Could not send alert message in #${channel.name}! Do I have the right role?`);
-
-                try { // try to log the alert to the console
-                    const user = await client.users.fetch(id).catch(() => {});
-                    if(user) console.error(`Please tell ${user.tag} that the skin his want is in their item shop!`); // sorry for that :(
-                } catch(e) {}
-
-                console.error(e);
+            await channel.send(message).catch(error => {
+                sent = false;
+                logFailure("Discord skin alert", error);
             });
         }
     }
+    return sent;
 }
 
 export const sendCredentialsExpired = async (id, alert, tryOnOtherShard=true) => {
@@ -333,13 +314,15 @@ export const sendCredentialsExpired = async (id, alert, tryOnOtherShard=true) =>
         if(!memberInGuild) return; // the user is no longer in that guild
     }
 
-    const valorantUser = getUser(id);
+    const valorantUser = getUser(id, alert.account);
     if(!valorantUser) return;
+    const showName = readUserJson(id)?.accounts.length > 1 && !getSetting(id, "hideIgn");
+    const name = showName && valorantUser.username ? "\n" + escapeMarkdown(valorantUser.username) : "";
 
     await channel.send({
         content: `<@${id}>`,
         embeds: [{
-            description: s(valorantUser).error.AUTH_ERROR_ALERTS_HAPPENED.f({u: id}),
+            description: s(valorantUser).error.AUTH_ERROR_ALERTS_HAPPENED.f({u: id}) + name,
             color: VAL_COLOR_1,
         }]
     }).catch(async e => {
@@ -350,7 +333,7 @@ export const sendCredentialsExpired = async (id, alert, tryOnOtherShard=true) =>
             if(user) console.error(`Please tell ${user.tag} that their credentials have expired, and that they should /login again. Also tell them that they should fix their perms.`);
         } catch(e) {}
 
-        console.error(e);
+        logFailure("Discord alert", e);
     });
 }
 
@@ -362,7 +345,7 @@ export const sendDailyShop = async (id, shop, channelId, valorantUser, tryOnOthe
                 type: "dailyShop",
                 id, shop, channelId, valorantUser
             });
-            return;
+            return true;
         }
 
         const user = await client.users.fetch(id).catch(() => {});
@@ -374,12 +357,13 @@ export const sendDailyShop = async (id, shop, channelId, valorantUser, tryOnOthe
     const content = shouldPing ? `<@${id}>` : null;
 
     const rendered = await renderOffers(shop, id, valorantUser, await VPEmoji(id, channel));
-    await channel.send({
-        content,
-        ...rendered
-    }).catch((e) => {
-        console.error(`Could not send daily shop in #${channel.name || channelId}:`, e?.message || e);
-    });
+    try {
+        await channel.send({content, ...rendered});
+        return true;
+    } catch (error) {
+        logFailure("Discord daily shop", error);
+        return false;
+    }
 }
 
 export const testAlerts = async (interaction) => {

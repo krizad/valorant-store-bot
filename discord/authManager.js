@@ -55,7 +55,6 @@ export const loginUsernamePassword = async (interaction, username, password, ope
         }
     } else if(login.error) {
         console.error(`${interaction.user.tag} login error`);
-        console.error(login.error);
         const index = operationIndex || generateOperationIndex();
         failedOperations.push({
             c: index,
@@ -66,7 +65,7 @@ export const loginUsernamePassword = async (interaction, username, password, ope
         });
 
         await interaction.editReply({
-            embeds: [basicEmbed(s(interaction).error.GENERIC_ERROR.f({e: login.error.message}))],
+            embeds: [basicEmbed(s(interaction).error.TRY_AGAIN)],
             components: [actionRow(retryAuthButton(interaction.user.id, index, s(interaction).info.AUTH_ERROR_RETRY))]
         });
     } else {
@@ -87,7 +86,6 @@ export const login2FA = async (interaction, code, operationIndex=null) => {
         });
     } else if(login.error) {
         console.error(`${interaction.user.tag} 2FA error`);
-        console.error(login.error);
         const index = operationIndex || generateOperationIndex();
         failedOperations.push({
             c: index,
@@ -98,7 +96,7 @@ export const login2FA = async (interaction, code, operationIndex=null) => {
         });
 
         await interaction.followUp({
-            embeds: [basicEmbed(s(interaction).error.GENERIC_ERROR.f({e: login.error.message}))],
+            embeds: [basicEmbed(s(interaction).error.TRY_AGAIN)],
             components: [actionRow(retryAuthButton(interaction.user.id, index, s(interaction).info.AUTH_ERROR_RETRY))]
         });
     } else {

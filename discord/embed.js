@@ -85,16 +85,10 @@ export const authFailureMessage = (interactionOrId, authResponse, message="AUTH_
         if(typeof authResponse.rateLimit === "number") embed = basicEmbed(s(interactionOrId).error.LOGIN_RATELIMIT_UNTIL.f({t: Math.ceil(authResponse.rateLimit / 1000)}));
         else embed = basicEmbed(s(interactionOrId).error.LOGIN_RATELIMIT);
     }
-    else {
-        embed = basicEmbed(message);
-
-        // An ambiguous redirect should not count against the caller.
-        const user = !authResponse.missingToken && getUser(id);
-        if(user) {
-            user.authFailures++;
-            saveUser(user);
-        }
+    else if(authResponse.statusCode || authResponse.timedOut || authResponse.error || authResponse.cancelled) {
+        embed = basicEmbed(s(interactionOrId).error.TRY_AGAIN);
     }
+    else embed = basicEmbed(message);
 
     return {
         embeds: [embed],
@@ -124,7 +118,12 @@ export const renderOffers = async (shop, interaction, valorantUser, VPemoji, oth
         let errorText;
 
         if(forOtherUser) errorText = s(interaction).error.AUTH_ERROR_SHOP_OTHER.f({u: otherUserMention});
-        else errorText = s(interaction).error.AUTH_ERROR_SHOP;
+        else {
+            errorText = s(interaction).error.AUTH_ERROR_SHOP;
+            if (valorantUser?.username && readUserJson(targetId)?.accounts?.length > 1 && !getSetting(targetId, "hideIgn")) {
+                errorText += "\n" + escapeMarkdown(valorantUser.username);
+            }
+        }
 
         return authFailureMessage(interaction, shop, errorText);
     }

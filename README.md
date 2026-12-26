@@ -207,6 +207,10 @@ The domain is attached in Dokploy (Compose > Domains, port `3000`, HTTPS with Le
 
 The health check reports ready only after the Discord Gateway is connected: [bot-valorant.krida.cloud/health](https://bot-valorant.krida.cloud/health). A richer machine-readable status (ping, guilds, uptime, memory, exact disconnect duration) lives at [/api/status](https://bot-valorant.krida.cloud/api/status), and the root path serves a short landing page. Test a Discord command after each deployment.
 
+`/health` also reports `checks.shop` (latest daily shop lookup, including cached results) and `checks.alerts` (latest alert scan). Each has a status, `lastCheckedAt` and `lastSuccessAt` in UTC. These process-local values start at `idle` and null after restart. A completed scan with no eligible accounts counts as successful. A partial failure preserves the previous success timestamp. Shop or alert failures do not change the Discord readiness check.
+
+Run `npm test` for isolated account, session and alert tests using temporary JSON and SQLite data.
+
 ## ⚙️ Configuration & Environment Variables
 
 The bot uses a dual configuration system: environment variables (`.env`) for deployment credentials and `config.json` for fine-grained bot behavior.
@@ -266,8 +270,8 @@ HDEV_TOKEN=
 | `/profile [user]` | Displays competitive rank, MMR, and player card (requires `HDEV_TOKEN`). |
 | `/update` | Refreshes your Riot ID and region stored in the bot. |
 | `/settings` | Toggles privacy settings (such as hiding your username from embeds). |
-| `/logout [account]` | Logs out of a specific or active account. |
-| `/forget [account]` | Permanently deletes account data and cached tokens from the bot. |
+| `/logout [account]` | Signs out of the specified or active account. Alerts stay saved and resume after login. |
+| `/forget [account]` | Deletes the specified account and its shop cache. With no account, asks for confirmation within 60 seconds before deleting all accounts, alerts and settings. |
 | `/info` | Displays bot status, uptime, server count, and shard information. |
 | `/help` | Shows an interactive guide to all commands and features. |
 

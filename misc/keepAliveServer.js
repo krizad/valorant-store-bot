@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
+import { checks, logFailure } from "./operationStatus.js";
 import { getLoginSession, updateLoginSession } from "./sessionStore.js";
 import { renderWebPortalHtml, renderExpiredOrInvalidHtml } from "./webPortalHtml.js";
 import { renderHomePageHtml } from "./homePageHtml.js";
@@ -84,6 +85,7 @@ export function startKeepAliveServer(port = process.env.PORT || 3000, getBotStat
             timestamp: new Date(now).toISOString(),
             memory: process.memoryUsage(),
             bot: botStatus,
+            checks,
             ...(isReady ? {} : { disconnectedForSec: Math.floor(disconnectDurationMs / 1000) })
         });
     });
@@ -232,16 +234,18 @@ export function startKeepAliveServer(port = process.env.PORT || 3000, getBotStat
                 });
                 return res.status(400).json({
                     success: false,
-                    error: isTh
+                    error: authResult?.accountLimit
+                        ? (isTh ? "เพิ่มบัญชีไม่ได้ เนื่องจากบัญชีเต็มแล้ว" : "Account limit reached.")
+                        : isTh
                         ? "เข้าสู่ระบบไม่สำเร็จ ข้อมูลไม่ถูกต้องหรือโทเคนหมดอายุแล้ว กรุณาลองใหม่อีกครั้ง"
                         : "Login failed. Invalid authentication data or token expired. Please try again."
                 });
             }
         } catch (e) {
-            console.error("[WebPortal] Error during web auth submission:", e);
+            logFailure("WebPortal", e);
             return res.status(500).json({
                 success: false,
-                error: isTh ? "เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์: " + e.message : "Internal server error: " + e.message
+                error: isTh ? "เกิดข้อผิดพลาด กรุณาลองอีกครั้ง" : "Please try again later."
             });
         }
     });

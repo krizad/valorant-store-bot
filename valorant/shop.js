@@ -1,3 +1,4 @@
+import {failureKind, logFailure, recordCheck} from "../misc/operationStatus.js";
 import fs from "fs";
 import { authUser, deleteUserAuth, getUser } from "./auth.js";
 import {
@@ -6,7 +7,6 @@ import {
     formatBundle,
     safeDump,
     formatNightMarket,
-    getPuuid,
     isMaintenance, isSameDay,
     userRegion,
     riotClientHeaders,
@@ -14,17 +14,19 @@ import {
 import { addBundleData, addPrices, getSkin, getSkinFromSkinUuid } from "./cache.js";
 import { addStore } from "../misc/stats.js";
 import config from "../misc/config.js";
-import { deleteUser, saveUser } from "./accountSwitcher.js";
+import { saveUser } from "./accountSwitcher.js";
 import { mqGetShop, useMultiqueue } from "../misc/multiqueue.js";
 import { isSqliteEnabled, dbGetShopCache, dbSaveShopCache } from "../services/database.js";
 
 export const getShop = async (id, account = null) => {
     if (useMultiqueue()) return await mqGetShop(id, account);
 
+    const target = getUser(id, account);
     const authSuccess = await authUser(id, account);
     if (!authSuccess.success) return authSuccess;
 
     const user = getUser(id, account);
+    if (!user?.auth || user.puuid !== target?.puuid) return {success: false, cancelled: true};
     console.log(`Fetching shop for ${user.username}...`);
 
     // https://github.com/techchrism/valorant-api-docs/blob/trunk/docs/Store/GET%20Store_GetStorefrontV2.md
@@ -37,7 +39,7 @@ export const getShop = async (id, account = null) => {
         },
         body: JSON.stringify({})
     });
-    console.assert(req.statusCode === 200, `Valorant skins offers code is ${req.statusCode}!`, safeDump(req));
+
 
     let json;
     try {
@@ -47,19 +49,27 @@ export const getShop = async (id, account = null) => {
     }
 
     if (req.statusCode !== 200) {
+        if (req.statusCode === 429) {
+            const seconds = Number(req.headers?.["retry-after"]);
+            return {success: false, rateLimit: Date.now() + (seconds > 0 ? seconds : 60) * 1000};
+        }
         if (json.httpStatus === 400 && json.errorCode === "BAD_CLAIMS") {
             deleteUserAuth(user);
-            return { success: false };
+            return { success: false, sessionExpired: true };
         } else if (isMaintenance(json)) return { success: false, maintenance: true };
         return { success: false, statusCode: req.statusCode, error: json };
     }
+
+    // A logout, switch or deletion can complete while the storefront is in flight.
+    const current = getUser(id, account);
+    if (!current?.auth || current.puuid !== user.puuid) return {success: false, cancelled: true};
 
     // shop stats tracking
     try {
         addStore(user.puuid, json.SkinsPanelLayout.SingleItemOffers);
     } catch (e) {
         console.error("Error adding shop stats!");
-        console.error(e);
+        logFailure("Shop", e);
         console.error(safeDump(json));
     }
 
@@ -89,7 +99,7 @@ export const getShop = async (id, account = null) => {
             })
             .catch(e => {
                 console.error("Error caching bundle data!");
-                console.error(e);
+                logFailure("Shop", e);
             });
     }
 
@@ -97,7 +107,22 @@ export const getShop = async (id, account = null) => {
 }
 
 export const getOffers = async (id, account = null) => {
-    const shopCache = getShopCache(getPuuid(id, account), "offers");
+    try {
+        const result = await loadOffers(id, account);
+        recordCheck("shop", result.success ? "ok" : failureKind(result));
+        if (!result.success) logFailure("Shop", result);
+        return result;
+    } catch (error) {
+        recordCheck("shop", failureKind(error));
+        logFailure("Shop", error);
+        throw error;
+    }
+};
+
+const loadOffers = async (id, account) => {
+    const user = getUser(id, account);
+    if (!user?.auth) return {success: false, sessionExpired: true};
+    const shopCache = getShopCache(user.puuid, "offers");
     if (shopCache) return { success: true, cached: true, ...shopCache.offers };
 
     const resp = await getShop(id, account);
@@ -124,7 +149,9 @@ export const getOffers = async (id, account = null) => {
 }
 
 export const getBundles = async (id, account = null) => {
-    const shopCache = getShopCache(getPuuid(id, account), "bundles");
+    const user = getUser(id, account);
+    if (!user?.auth) return {success: false, sessionExpired: true};
+    const shopCache = getShopCache(user.puuid, "bundles");
     if (shopCache) return { success: true, bundles: shopCache.bundles };
 
     const resp = await getShop(id, account);
@@ -136,7 +163,9 @@ export const getBundles = async (id, account = null) => {
 }
 
 export const getNightMarket = async (id, account = null) => {
-    const shopCache = getShopCache(getPuuid(id, account), "night_market");
+    const user = getUser(id, account);
+    if (!user?.auth) return {success: false, sessionExpired: true};
+    const shopCache = getShopCache(user.puuid, "night_market");
     if (shopCache) return { success: true, ...shopCache.night_market };
 
     const resp = await getShop(id, account);
@@ -151,10 +180,12 @@ export const getNightMarket = async (id, account = null) => {
 }
 
 export const getBalance = async (id, account = null) => {
+    const target = getUser(id, account);
     const authSuccess = await authUser(id, account);
     if (!authSuccess.success) return authSuccess;
 
     const user = getUser(id, account);
+    if (!user?.auth || user.puuid !== target?.puuid) return {success: false, cancelled: true};
     console.log(`Fetching balance for ${user.username}...`);
 
     // https://github.com/techchrism/valorant-api-docs/blob/trunk/docs/Store/GET%20Store_GetWallet.md
@@ -165,7 +196,7 @@ export const getBalance = async (id, account = null) => {
             ...riotClientHeaders(),
         }
     });
-    console.assert(req.statusCode === 200, `Valorant balance code is ${req.statusCode}!`, safeDump(req));
+    if (req.statusCode !== 200) logFailure("Balance", req);
 
     let json;
     try {
@@ -176,8 +207,8 @@ export const getBalance = async (id, account = null) => {
 
     if (req.statusCode !== 200) {
         if (json.httpStatus === 400 && json.errorCode === "BAD_CLAIMS") {
-            deleteUser(id, account);
-            return { success: false };
+            deleteUserAuth(user);
+            return { success: false, sessionExpired: true };
         } else if (isMaintenance(json)) return { success: false, maintenance: true };
         return { success: false, statusCode: req.statusCode, error: json };
     }
@@ -206,7 +237,7 @@ export const getNextNightMarketTimestamp = async () => {
         if (isNaN(nextNMTimestamp) || nextNMTimestamp < Date.now() / 1000) nextNMTimestamp = null;
     } catch (e) {
         console.error("Failed fetching the next night market date!");
-        console.error(e);
+        logFailure("Shop", e);
         nextNMTimestamp = null;
     }
 
@@ -354,7 +385,7 @@ const easterEggOffers = async (id, account, offers) => {
             return _offers
         }
     } catch (e) {
-        console.error(e);
+        logFailure("Shop", e);
     }
     return offers;
 }

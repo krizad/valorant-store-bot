@@ -50,28 +50,31 @@ export const saveUserJson = (id, json) => {
     fs.writeFileSync("data/users/" + id + ".json", JSON.stringify(json, null, 2));
 }
 
-export const saveUser = (user, account=null) => {
-    if(!isSqliteEnabled() && !fs.existsSync("data/users")) fs.mkdirSync("data/users");
+// Metadata updates can arrive after a logout or deletion. Only login may create
+// an account or replace credentials. Never fall back to the currently selected user.
+export const saveUser = (user, account = null) => {
+    const data = readUserJson(user.id);
+    if (!data) return;
+    const index = account == null ? data.accounts.findIndex(a => a.puuid === user.puuid) : account - 1;
+    const current = data.accounts[index];
+    if (!current || current.puuid !== user.puuid) return;
+    data.accounts[index] = {...user, auth: current.auth};
+    saveUserJson(user.id, data);
+};
 
+export const addUser = (user, refreshPuuid = null) => {
     const userJson = readUserJson(user.id);
-    if(!userJson) {
-        const objectToWrite = {
-            accounts: [user],
-            currentAccount: 1,
-            settings: defaultSettings
-        }
-        saveUserJson(user.id, objectToWrite);
-    } else {
-        if(!account) account = userJson.accounts.findIndex(a => a.puuid === user.puuid) + 1 || userJson.currentAccount;
-        if(account > userJson.accounts.length) account = userJson.accounts.length;
-
-        userJson.accounts[(account || userJson.currentAccount) - 1] = user;
+    // A queued refresh must not select, recreate or sign in a different account.
+    if (refreshPuuid) {
+        const existing = userJson?.accounts.find(a => a.puuid === refreshPuuid);
+        if (!existing?.auth || user.puuid !== refreshPuuid) return false;
+        Object.assign(existing, {
+            auth: user.auth, username: user.username, region: user.region,
+            lastFetchedData: user.lastFetchedData, authFailures: 0
+        });
         saveUserJson(user.id, userJson);
+        return true;
     }
-}
-
-export const addUser = (user) => {
-    const userJson = readUserJson(user.id);
     if(userJson) {
         // check for duplicate accounts
         let foundDuplicate = false;
@@ -109,54 +112,47 @@ export const addUser = (user) => {
     }
 }
 
-export const deleteUser = (id, accountNumber) => {
-    const userJson = readUserJson(id);
-    if(!userJson) return;
-
-    const indexToDelete = (accountNumber || userJson.currentAccount) - 1;
-    const userToDelete = userJson.accounts[indexToDelete];
-
-    userJson.accounts.splice(indexToDelete, 1);
-    if(userJson.accounts.length === 0) {
-        if(isSqliteEnabled()) {
-            dbDeleteUser(id);
-        } else {
-            try {
-                fs.unlinkSync("data/users/" + id + ".json");
-            } catch(e) {}
-        }
-    }
-    else if(userJson.currentAccount > userJson.accounts.length) userJson.currentAccount = userJson.accounts.length;
-
-    saveUserJson(id, userJson);
-
-    return userToDelete?.username;
+function clearShopCache(puuid) {
+    if (!puuid) return;
+    if (isSqliteEnabled()) dbDeleteShopCache(puuid);
+    else fs.rmSync(`data/shopCache/${puuid}.json`, {force: true});
 }
+
+export const logoutUser = (id, accountNumber) => {
+    const data = readUserJson(id);
+    const user = data?.accounts[accountNumber - 1];
+    if (!user) return;
+    user.auth = null;
+    user.authFailures = 0;
+    clearShopCache(user.puuid);
+    saveUserJson(id, data);
+    return user.username;
+};
+
+export const deleteUser = (id, accountNumber) => {
+    const data = readUserJson(id);
+    if (!data) return;
+    const index = (accountNumber ?? data.currentAccount) - 1;
+    const removed = data.accounts[index];
+    if (!removed) return;
+    if (data.accounts.length === 1) {
+        deleteWholeUser(id);
+    } else {
+        clearShopCache(removed.puuid);
+        data.accounts.splice(index, 1);
+        if (index + 1 < data.currentAccount) data.currentAccount--;
+        data.currentAccount = Math.min(data.currentAccount, data.accounts.length);
+        saveUserJson(id, data);
+    }
+    return removed.username;
+};
 
 export const deleteWholeUser = (id) => {
-    // get the user's PUUIDs to delete the shop cache
     const data = readUserJson(id);
-    if(data) {
-        const puuids = data.accounts.map(a => a.puuid);
-        for(const puuid of puuids) {
-            if(isSqliteEnabled()) {
-                dbDeleteShopCache(puuid);
-            } else {
-                try {
-                    fs.unlinkSync(`data/shopCache/${puuid}.json`);
-                } catch(e) {}
-            }
-        }
-    }
-
-    if(isSqliteEnabled()) {
-        dbDeleteUser(id);
-    } else {
-        try {
-            fs.unlinkSync("data/users/" + id + ".json");
-        } catch(e) {}
-    }
-}
+    for (const account of data?.accounts ?? []) clearShopCache(account.puuid);
+    if (isSqliteEnabled()) dbDeleteUser(id);
+    else fs.rmSync(`data/users/${id}.json`, {force: true});
+};
 
 export const getNumberOfAccounts = (id) => {
     const user = readUserJson(id);
@@ -189,7 +185,7 @@ export const findTargetAccountIndex = (id, query) => {
     let index = userJson.accounts.findIndex(a => a.username === query || a.puuid === query);
     if(index !== -1) return index + 1;
 
-    const parsed = parseInt(query);
+    const parsed = /^\d+$/.test(query) ? Number(query) : NaN;
     // only accept indexes that actually exist, otherwise /logout & /account could delete or
     // switch to the wrong account (negative indexes splice from the end of the array!)
     if(Number.isInteger(parsed) && parsed >= 1 && parsed <= userJson.accounts.length) return parsed;

@@ -47,14 +47,14 @@ export const startAuthQueue = () => {
     if(config.useLoginQueue) authQueueInterval = setInterval(processAuthQueue, config.loginQueueInterval);
 }
 
-export const queueUsernamePasswordLogin = async (id, username, password) => {
-    if(!config.useLoginQueue) return await redeemUsernamePassword(id, username, password);
-    if(useMultiqueue()) return await mqLoginUsernamePass(id, username, password);
+export const queueUsernamePasswordLogin = async (id, username, password, refreshPuuid = null) => {
+    if(!config.useLoginQueue) return await redeemUsernamePassword(id, username, password, refreshPuuid);
+    if(useMultiqueue()) return await mqLoginUsernamePass(id, username, password, refreshPuuid);
 
     const c = queueCounter++;
     queue.push({
         operation: Operations.USERNAME_PASSWORD,
-        c, id, username, password,
+        c, id, refreshPuuid, username, password,
     });
     console.log(`Added Username+Password login to auth queue for user ${id} (c=${c})`);
 
@@ -77,14 +77,14 @@ export const queue2FACodeRedeem = async (id, code) => {
     return {inQueue: true, c};
 }
 
-export const queueCookiesLogin = async (id, cookies) => {
-    if(!config.useLoginQueue) return await redeemCookies(id, cookies);
-    if(useMultiqueue()) return {inQueue: false, ...await mqLoginCookies(id, cookies)};
+export const queueCookiesLogin = async (id, cookies, refreshPuuid = null) => {
+    if(!config.useLoginQueue) return await redeemCookies(id, cookies, refreshPuuid);
+    if(useMultiqueue()) return {inQueue: false, ...await mqLoginCookies(id, cookies, refreshPuuid)};
 
     const c = queueCounter++;
     queue.push({
         operation: Operations.COOKIES,
-        c, id, cookies
+        c, id, refreshPuuid, cookies
     });
     console.log(`Added cookie login to auth queue for user ${id} (c=${c})`);
 
@@ -141,13 +141,13 @@ export const processAuthQueue = async () => {
     try {
         switch (item.operation) {
             case Operations.USERNAME_PASSWORD:
-                result = await redeemUsernamePassword(item.id, item.username, item.password);
+                result = await redeemUsernamePassword(item.id, item.username, item.password, item.refreshPuuid);
                 break;
             case Operations.MFA:
                 result = await redeem2FACode(item.id, item.code);
                 break;
             case Operations.COOKIES:
-                result = await redeemCookies(item.id, item.cookies);
+                result = await redeemCookies(item.id, item.cookies, item.refreshPuuid);
                 break;
             case Operations.REDIRECT_URL:
                 result = await redeemRedirectUrl(item.id, item.redirectUrl);
@@ -158,7 +158,7 @@ export const processAuthQueue = async () => {
                 break;
         }
     } catch(e) {
-        result = {success: false, error: e};
+        result = {success: false, error: "queue_failed", timedOut: e?.code === "ETIMEDOUT"};
     }
 
     queueResults.push({

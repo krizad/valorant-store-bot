@@ -1,4 +1,5 @@
 // modal submit handlers (the gotopage modal is opened & handled in components.js)
+import config from "../../misc/config.js";
 import { getUser } from "../../valorant/auth.js";
 import { queueCookiesLogin, queueRedirectUrlLogin, waitForAuthQueueResponse } from "../../valorant/authQueue.js";
 import { basicEmbed } from "../embed.js";
@@ -32,7 +33,7 @@ export const handleModalSubmit = async (interaction, valorantUser) => {
             embed = basicEmbed(s(interaction).info.LOGGED_IN.f({ u: user.username }));
         } else {
             console.log(`${interaction.user.tag} SSID modal login failed`);
-            embed = basicEmbed(s(interaction).error.INVALID_COOKIES);
+            embed = basicEmbed(success?.accountLimit ? s(interaction).error.TOO_MANY_ACCOUNTS.f({n: config.maxAccountsPerUser}) : s(interaction).error.INVALID_COOKIES);
         }
 
         return await interaction.followUp({

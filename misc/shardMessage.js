@@ -18,7 +18,7 @@ export const sendShardMessage = async (message) => {
 
     await allShardsReadyPromise;
 
-    if(message.type !== "logMessages") localLog(`Sending message to other shards: ${JSON.stringify(message).substring(0, 100)}`);
+    if(message.type !== "logMessages") localLog(`Sending message to other shards: ${message.type}`);
 
     // I know this is a weird way of doing this, but trust me
     // client.shard.send() did not want to work for the life of me
@@ -29,7 +29,7 @@ export const sendShardMessage = async (message) => {
 }
 
 const receiveShardMessage = async (message) => {
-    //oldLog(`Received shard message ${JSON.stringify(message).substring(0, 100)}`);
+    //oldLog(`Received shard message ${message.type}`);
     try {
         switch(message.type) {
         case "shardsReady":
@@ -75,7 +75,7 @@ const receiveShardMessage = async (message) => {
         }
     } catch (e) {
         // a failing handler must not reject the sender's broadcastEval
-        console.error(`Error handling shard message "${message?.type}":`, e);
+        console.error("Error handling shard message");
     }
 };
 

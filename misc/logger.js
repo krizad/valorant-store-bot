@@ -12,9 +12,9 @@ const oldWarn = console.warn;
 const oldError = console.error;
 
 const shardString = () => (client?.shard ? `[Shard ${client.shard.ids[0]}] ` : "");
-export const localLog = (...args) => oldLog(shardString(), ...args);
-export const localWarn = (...args) => oldWarn(shardString(), ...args);
-export const localError = (...args) => oldError(shardString(), ...args);
+export const localLog = (...args) => oldLog(shardString(), sanitizeLog(args.map(formatArg).join(" ")));
+export const localWarn = (...args) => oldWarn(shardString(), sanitizeLog(args.map(formatArg).join(" ")));
+export const localError = (...args) => oldError(shardString(), sanitizeLog(args.map(formatArg).join(" ")));
 
 const getLocalDateString = (d = new Date()) => {
     const year = d.getFullYear();
@@ -45,9 +45,11 @@ const formatArg = (arg) => {
     return String(arg);
 };
 
-const sanitizeLog = (str) => {
+export const sanitizeLog = (str) => {
     return str
-        .replace(/(Bearer\s+)[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.?[A-Za-z0-9-_.+/=]*/g, "$1[REDACTED_JWT]")
+        .replace(/("(?:rso|idt|ent|ssid|sid|tdid|cit|cookies?|authorization|access_token|id_token|refresh_token|entitlements_token|password|token|HDevToken|DISCORD_TOKEN)"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[REDACTED]"')
+        .replace(/(\b(?:rso|idt|ent|access_token|id_token|refresh_token|entitlements_token|password|token|HDevToken|DISCORD_TOKEN)\s*[=:]\s*)[^&;\s"'#]+/gi, "$1[REDACTED]")
+        .replace(/(Bearer\s+)[^\s"',]+/gi, "$1[REDACTED]")
         .replace(/("X-Riot-Entitlements-JWT"\s*:\s*)"[^"]*"/gi, '$1"[REDACTED_JWT]"')
         .replace(/(X-Riot-Entitlements-JWT:\s*)\S+/gi, "$1[REDACTED_JWT]")
         // riot session cookies + any cookie name=value pair in cookie strings or JSON dumps
@@ -104,7 +106,7 @@ const writeToFile = (level, ...args) => {
         const combinedFilePath = path.join(logDir, "bot.log");
 
         const prefix = `[${getLocalTimestamp()}] [${level.padEnd(5)}] ${shardString()}`;
-        const content = sanitizeLog(`${prefix}${args.map(formatArg).join(" ")}\n`);
+        const content = `${prefix}${args.join(" ")}\n`;
 
         // Check rotation at most once every 30s to reduce synchronous statSync I/O
         const now = Date.now();
@@ -143,35 +145,19 @@ export const loadLogger = () => {
         } catch {}
     }
 
-    console.log = (...args) => {
-        oldLog(shardString(), ...args);
-        writeToFile("INFO", ...args);
-        if (config.logToChannel) messagesToLog.push(shardString() + escapeMarkdown(sanitizeLog(args.map(formatArg).join(" "))));
-    };
-
-    console.warn = (...args) => {
-        oldWarn(shardString(), ...args);
-        writeToFile("WARN", ...args);
-        if (config.logToChannel) messagesToLog.push("⚠️ " + shardString() + escapeMarkdown(sanitizeLog(args.map(formatArg).join(" "))));
-    };
-
-    console.error = (...args) => {
-        oldError(shardString(), ...args);
-        writeToFile("ERROR", ...args);
+    const output = (level, print, prefix) => (...args) => {
+        const text = sanitizeLog(args.map(formatArg).join(" "));
+        print(shardString(), text);
+        writeToFile(level, text);
         if (config.logToChannel) {
-            messagesToLog.push(
-                "> " +
-                    shardString() +
-                    escapeMarkdown(
-                        sanitizeLog(
-                            args
-                                .map((e) => (e instanceof Error ? e.stack : formatArg(e)).split("\n").join("\n> " + shardString()))
-                                .join(" ")
-                        )
-                    )
-            );
+            const linePrefix = prefix + shardString();
+            const body = escapeMarkdown(text).replaceAll("\n", "\n" + linePrefix);
+            messagesToLog.push(linePrefix + body);
         }
     };
+    console.log = output("INFO", oldLog, "");
+    console.warn = output("WARN", oldWarn, "⚠️ ");
+    console.error = output("ERROR", oldError, "> ");
 
     writeToFile("INFO", `Logger loaded. File logging active at: ${path.resolve(logDir)}`);
 };

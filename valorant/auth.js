@@ -10,7 +10,7 @@ import {
 import config from "../misc/config.js";
 import fs from "fs";
 import {client} from "../discord/bot.js";
-import {addUser, deleteUser, getAccountWithPuuid, getUserJson, readUserJson, saveUser} from "./accountSwitcher.js";
+import {addUser, deleteUser, getAccountWithPuuid, getUserJson, readUserJson, saveUserJson} from "./accountSwitcher.js";
 import {checkRateLimit, isRateLimited} from "../misc/rateLimit.js";
 import {queueCookiesLogin, queueUsernamePasswordLogin, waitForAuthQueueResponse} from "./authQueue.js";
 import {isSqliteEnabled, dbListUserIds} from "../services/database.js";
@@ -57,7 +57,7 @@ export const transferUserDataFromOldUsersJson = () => {
             username: userData.username,
             region: userData.region
         });
-        saveUser(user);
+        addUser(user);
     }
     fs.renameSync("data/users.json", "data/users.json.old");
 }
@@ -92,7 +92,7 @@ export const getUserList = () => {
 export const authUser = async (id, account=null) => {
     // doesn't check if token is valid, only checks it hasn't expired
     const user = getUser(id, account);
-    if(!user || !user.auth || !user.auth.rso) return {success: false};
+    if(!user?.auth?.rso) return {success: false, sessionExpired: true};
 
     const rsoExpiry = tokenExpiry(user.auth.rso);
     if(rsoExpiry - Date.now() > 10_000) return {success: true};
@@ -100,7 +100,19 @@ export const authUser = async (id, account=null) => {
     return await refreshToken(id, account);
 }
 
-export const redeemUsernamePassword = async (id, login, password) => {
+// Check capacity after resolving the account, so a full profile can still sign back in.
+function storeLogin(user, refreshPuuid = null) {
+    if (!refreshPuuid) {
+        const accounts = readUserJson(user.id)?.accounts ?? [];
+        if (accounts.length >= config.maxAccountsPerUser && !accounts.some(a => a.puuid === user.puuid)) {
+            return {success: false, accountLimit: true};
+        }
+    }
+    if (addUser(user, refreshPuuid) === false) return {success: false, cancelled: true};
+    return {success: true};
+}
+
+export const redeemUsernamePassword = async (id, login, password, refreshPuuid = null) => {
 
     let rateLimit = isRateLimited("auth.riotgames.com");
     if(rateLimit) return {success: false, rateLimit: rateLimit};
@@ -168,17 +180,15 @@ export const redeemUsernamePassword = async (id, login, password) => {
 
     const json2 = JSON.parse(req2.body);
     if(json2.type === 'error') {
-        if(json2.error === "auth_failure") console.error("Authentication failure!", json2);
-        else console.error("Unknown auth error!", JSON.stringify(json2, null, 2));
-        return {success: false};
+        return {success: false, sessionExpired: json2.error === "auth_failure"};
     }
 
     if(json2.type === 'response') {
         const user = await processAuthResponse(id, {login, password, cookies}, json2.response.parameters.uri);
         if(!user) return {success: false, missingToken: true};
-        addUser(user);
-        return {success: true};
+        return storeLogin(user, refreshPuuid);
     } else if(json2.type === 'multifactor') { // 2FA
+        if(refreshPuuid) return {success: false, mfa: true};
         const user = new User({id});
         user.auth = {
             ...user.auth,
@@ -191,7 +201,8 @@ export const redeemUsernamePassword = async (id, login, password) => {
             user.auth.password = btoa(password);
         }
 
-        addUser(user);
+        const stored = storeLogin(user);
+        if (!stored.success) return stored;
         return {success: false, mfa: true, method: json2.multifactor.method, email: json2.multifactor.email};
     }
 
@@ -232,12 +243,12 @@ export const redeem2FACode = async (id, code) => {
 
     // check the response BEFORE deleting the temp entry, so a wrong code can simply be retried
     if(json.error === "multifactor_attempt_failed" || json.type === "error") {
-        console.error("Authentication failure!", json);
+        console.error("2FA authentication failed");
         return {success: false};
     }
 
-    // response is valid: replace the temp waiting-2FA account with the real one
-    deleteUser(id);
+    const pendingSince = user.auth?.waiting2FA;
+    if (!pendingSince) return {success: false};
 
     user.auth = {
         ...user.auth,
@@ -250,6 +261,8 @@ export const redeem2FACode = async (id, code) => {
     user = await processAuthResponse(id, {login: user.auth.login, password: atob(user.auth.password || ""), cookies: user.auth.cookies}, json.response?.parameters?.uri, user);
     if(!user) return {success: false, missingToken: true};
 
+    if (getUser(id)?.auth?.waiting2FA !== pendingSince) return {success: false, cancelled: true};
+    deleteUser(id);
     delete user.auth.waiting2FA;
     addUser(user);
 
@@ -352,7 +365,7 @@ export const getRegion = async (user) => {
     return json.affinities.live;
 }
 
-export const redeemCookies = async (id, cookies) => {
+export const redeemCookies = async (id, cookies, refreshPuuid = null) => {
     let rateLimit = isRateLimited("auth.riotgames.com");
     if(rateLimit) return {success: false, rateLimit: rateLimit};
 
@@ -362,7 +375,6 @@ export const redeemCookies = async (id, cookies) => {
             cookie: cookies
         }
     });
-    console.assert(req.statusCode === 303, `Cookie Reauth status code is ${req.statusCode}!`, safeDump(req));
 
     rateLimit = checkRateLimit(req, "auth.riotgames.com");
     if(rateLimit) return {success: false, rateLimit: rateLimit};
@@ -370,7 +382,7 @@ export const redeemCookies = async (id, cookies) => {
     if(detectCloudflareBlock(req)) return {success: false, rateLimit: "cloudflare"};
 
     if(!req.headers.location) return {success: false, statusCode: req.statusCode}; // transient server error, cookies may still be valid
-    if(req.headers.location.startsWith("/login")) return {success: false}; // invalid cookies
+    if(req.headers.location.startsWith("/login")) return {success: false, sessionExpired: true}; // invalid cookies
 
     // callers pass a raw cookie string ("ssid=...; sid=..."), parseSetCookie expects per-cookie strings
     const cookieList = typeof cookies === "string" ? cookies.split(";").map(c => c.trim()).filter(Boolean) : cookies;
@@ -381,9 +393,7 @@ export const redeemCookies = async (id, cookies) => {
 
     const user = await processAuthResponse(id, {cookies}, req.headers.location);
     if(!user) return {success: false, missingToken: true};
-    addUser(user);
-
-    return {success: true};
+    return storeLogin(user, refreshPuuid);
 }
 
 export const redeemRedirectUrl = async (id, redirectUrl) => {
@@ -393,33 +403,33 @@ export const redeemRedirectUrl = async (id, redirectUrl) => {
     try {
         const user = await processAuthResponse(id, {cookies: {}}, redirectUrl);
         if(!user) return {success: false, error: "invalid_tokens"};
-        addUser(user);
+        const result = storeLogin(user);
+        if (!result.success) return result;
         return {success: true, username: user.username, user};
     } catch(e) {
-        console.error("Error redeeming redirect URL:", e);
-        return {success: false, error: e.message || String(e)};
+        return {success: false, error: "redirect_failed"};
     }
 }
 
 export const refreshToken = async (id, account=null) => {
     console.log(`Refreshing token for ${id}...`)
-    let response = {success: false}
+    let response = {success: false, sessionExpired: true}
 
     let user = getUser(id, account);
-    if(!user) return response;
+    if(!user?.auth) return response;
 
     if(user.auth.cookies) {
-        response = await queueCookiesLogin(id, stringifyCookies(user.auth.cookies));
+        response = await queueCookiesLogin(id, stringifyCookies(user.auth.cookies), user.puuid);
         if(response.inQueue) response = await waitForAuthQueueResponse(response);
     }
-    if(!response.success && user.auth.login && user.auth.password) {
-        response = await queueUsernamePasswordLogin(id, user.auth.login, atob(user.auth.password));
+    if(response.sessionExpired && user.auth.login && user.auth.password) {
+        response = await queueUsernamePasswordLogin(id, user.auth.login, atob(user.auth.password), user.puuid);
         if(response.inQueue) response = await waitForAuthQueueResponse(response);
     }
 
     // only wipe the stored auth on a definitive auth failure — not on transient
     // errors (maintenance, server errors surfaced as statusCode, queue timeouts) or rate limits
-    if(!response.success && !response.missingToken && !response.mfa && !response.rateLimit && !response.maintenance && !response.statusCode && !response.timedOut) deleteUserAuth(user);
+    if(response.sessionExpired) deleteUserAuth(user);
 
     return response;
 }
@@ -443,6 +453,9 @@ const detectCloudflareBlock = (req) => {
 }
 
 export const deleteUserAuth = (user) => {
-    user.auth = null;
-    saveUser(user);
+    const data = readUserJson(user.id);
+    const current = data?.accounts.find(a => a.puuid === user.puuid);
+    if (!current?.auth || current.auth.rso !== user.auth?.rso) return;
+    current.auth = null;
+    saveUserJson(user.id, data);
 }

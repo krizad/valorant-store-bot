@@ -30,6 +30,7 @@
   "license": "GPL-3.0-or-later",
   "scripts": {
     "start": "node SkinPeek.js",
+    "test": "node --test scripts/*.test.js",
     "update:assets": "node scripts/updateAssets.js",
     "diag": "node diag.js",
     "package:plesk": "node scripts/package-plesk.js",

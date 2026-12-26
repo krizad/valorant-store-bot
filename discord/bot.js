@@ -8,6 +8,7 @@ import {
     Events
 } from "discord.js";
 import config from "../misc/config.js";
+import { logFailure } from "../misc/operationStatus.js";
 import { getUser } from "../valorant/auth.js";
 import { fetchData } from "../valorant/cache.js";
 import { fetchRiotVersionData, initProxyManager, getProxyManager, wait } from "../misc/util.js";
@@ -109,7 +110,7 @@ client.on("interactionCreate", async (interaction) => {
         if (interaction.isButton()) return await handleButtonInteraction(interaction, valorantUser);
         if (interaction.isAutocomplete()) return await handleAutocompleteInteraction(interaction);
     } catch (err) {
-        console.error("[Discord] Unhandled interactionCreate error:", err);
+        logFailure("Discord interaction", err);
     }
 });
 

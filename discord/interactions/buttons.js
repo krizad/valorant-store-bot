@@ -37,11 +37,13 @@ import { renderBattlepassProgress } from "../../valorant/battlepass.js";
 import { fetchNightMarket, fetchShop } from "../../valorant/shopManager.js";
 import { fetchMatchHistory, getAccountInfo } from "../../valorant/profile.js";
 import { renderCollection } from "../../valorant/inventory.js";
+import { handleForgetAll } from "./forgetAll.js";
 import { handleError } from "./handleError.js";
 
 export const handleButtonInteraction = async (interaction, valorantUser) => {
         try {
-            console.log(`${interaction.user.tag} clicked ${interaction.component.customId}`);
+            if (interaction.customId.startsWith("forget-all/")) return await handleForgetAll(interaction);
+            console.log(`${interaction.user.tag} clicked ${interaction.customId.split("/")[0]}`);
             if (interaction.customId === "open-login-modal") {
                 const modal = new ModalBuilder()
                     .setCustomId("login-ssid-modal")
