@@ -159,11 +159,12 @@ export const checkAlerts = async () => {
                                 if(!credsExpiredAlerts) {
                                     if(valorantUser.authFailures < config.authFailureStrikes) {
                                         valorantUser.authFailures++;
+                                        if(offers.missingToken) saveUser(valorantUser);
                                         credsExpiredAlerts = userAlerts;
                                     }
                                 }
 
-                                deleteUserAuth(valorantUser);
+                                if(!offers.missingToken) deleteUserAuth(valorantUser);
                                 break;
                             }
                         }

@@ -88,8 +88,8 @@ export const authFailureMessage = (interactionOrId, authResponse, message="AUTH_
     else {
         embed = basicEmbed(message);
 
-        // two-strike system
-        const user = getUser(id);
+        // An ambiguous redirect should not count against the caller.
+        const user = !authResponse.missingToken && getUser(id);
         if(user) {
             user.authFailures++;
             saveUser(user);

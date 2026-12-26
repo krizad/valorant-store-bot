@@ -175,6 +175,7 @@ export const redeemUsernamePassword = async (id, login, password) => {
 
     if(json2.type === 'response') {
         const user = await processAuthResponse(id, {login, password, cookies}, json2.response.parameters.uri);
+        if(!user) return {success: false, missingToken: true};
         addUser(user);
         return {success: true};
     } else if(json2.type === 'multifactor') { // 2FA
@@ -247,6 +248,7 @@ export const redeem2FACode = async (id, code) => {
     };
 
     user = await processAuthResponse(id, {login: user.auth.login, password: atob(user.auth.password || ""), cookies: user.auth.cookies}, json.response?.parameters?.uri, user);
+    if(!user) return {success: false, missingToken: true};
 
     delete user.auth.waiting2FA;
     addUser(user);
@@ -257,11 +259,8 @@ export const redeem2FACode = async (id, code) => {
 const processAuthResponse = async (id, authData, redirect, user=null) => {
     if(!user) user = new User({id});
     const [rso, idt] = extractTokensFromUri(redirect);
-    if(rso == null) {
-        console.error("Riot servers didn't return an RSO token!");
-        console.error("Most likely the Cloudflare firewall is blocking your IP address. Try hosting on your home PC and seeing if the issue still happens.");
-        throw "Riot servers didn't return an RSO token!";
-    }
+    // A redirect without a token can also be temporary. Keep the saved session.
+    if(!rso) return null;
 
     user.auth = {
         ...user.auth,
@@ -381,6 +380,7 @@ export const redeemCookies = async (id, cookies) => {
     }
 
     const user = await processAuthResponse(id, {cookies}, req.headers.location);
+    if(!user) return {success: false, missingToken: true};
     addUser(user);
 
     return {success: true};
@@ -390,13 +390,9 @@ export const redeemRedirectUrl = async (id, redirectUrl) => {
     let rateLimit = isRateLimited("auth.riotgames.com");
     if(rateLimit) return {success: false, rateLimit: rateLimit};
 
-    const [rso] = extractTokensFromUri(redirectUrl);
-    if(!rso) {
-        return {success: false, error: "invalid_tokens"};
-    }
-
     try {
         const user = await processAuthResponse(id, {cookies: {}}, redirectUrl);
+        if(!user) return {success: false, error: "invalid_tokens"};
         addUser(user);
         return {success: true, username: user.username, user};
     } catch(e) {
@@ -423,7 +419,7 @@ export const refreshToken = async (id, account=null) => {
 
     // only wipe the stored auth on a definitive auth failure — not on transient
     // errors (maintenance, server errors surfaced as statusCode, queue timeouts) or rate limits
-    if(!response.success && !response.mfa && !response.rateLimit && !response.maintenance && !response.statusCode && !response.timedOut) deleteUserAuth(user);
+    if(!response.success && !response.missingToken && !response.mfa && !response.rateLimit && !response.maintenance && !response.statusCode && !response.timedOut) deleteUserAuth(user);
 
     return response;
 }
