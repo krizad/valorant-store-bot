@@ -627,7 +627,7 @@ export const getAllSkins = async () => {
     return allSkinsCache;
 };
 
-export const searchSkin = async (query, locale, limit = 20, threshold = -5000) => {
+export const searchSkin = async (query, locale, limit = 20, threshold = 0.2) => {
     await fetchData(["skins", "prices"]);
 
     const valLocale = discToValLang[locale];
@@ -653,7 +653,7 @@ export const getAllBundles = () => {
     return Object.values(bundles || {}).reverse().filter(o => o && typeof o === "object");
 };
 
-export const searchBundle = async (query, locale, limit = 20, threshold = -1000) => {
+export const searchBundle = async (query, locale, limit = 20, threshold = 0.5) => {
     await fetchData(["bundles"]);
 
     const valLocale = discToValLang[locale];
